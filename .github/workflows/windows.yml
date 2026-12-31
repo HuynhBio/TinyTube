@@ -45,10 +45,9 @@ jobs:
           msystem: UCRT64
           update: true
           install: >-
-            git curl tar xz diffutils patch
+            git curl tar xz diffutils patch make
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-binutils
-            mingw-w64-ucrt-x86_64-make
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-meson
