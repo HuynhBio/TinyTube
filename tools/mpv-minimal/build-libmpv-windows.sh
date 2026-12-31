@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Reproducible standalone minimal libmpv-2.dll builder for Windows (MSYS2 CLANG64 or MINGW64).
+# Reproducible standalone minimal libmpv-2.dll builder for Windows (MSYS2 UCRT64, CLANG64, or MINGW64).
 #
-# Output: third_party/mpv/libmpv-2.dll (<= 9.6 MiB uncompressed on MINGW64; ~8.2 MiB on CLANG64 with -Oz/lld --icf=all;
+# Output: third_party/mpv/libmpv-2.dll (<= 9.6 MiB uncompressed on UCRT64/MINGW64; ~8.2 MiB on CLANG64 with -Oz/lld --icf=all;
 #         zero vulkan-1.dll, zero MinGW runtime DLL dependencies).
 #
-# Usage (from MSYS2 CLANG64 or MINGW64 shell, or via bash -lc with MSYSTEM set):
+# Usage (from MSYS2 UCRT64, CLANG64, or MINGW64 shell, or via bash -lc with MSYSTEM set):
 #   bash tools/mpv-minimal/build-libmpv-windows.sh
 #
 # Optional env vars:
@@ -23,15 +23,26 @@ OUTPUT_DLL="${OUTPUT_DLL:-$REPO_ROOT/third_party/mpv/libmpv-2.dll}"
 MAX_BYTES="${MAX_BYTES:-10066329}"
 JOBS="${JOBS:-$(nproc)}"
 
-MSYS_ENV="${MSYSTEM:-MINGW64}"
+MSYS_ENV="${MSYSTEM:-UCRT64}"
 if [[ "$MSYS_ENV" == "MSYS" ]]; then
-  if [[ -x "/clang64/bin/clang.exe" ]]; then
+  if [[ -x "/ucrt64/bin/gcc.exe" ]]; then
+    MSYS_ENV="UCRT64"
+  elif [[ -x "/clang64/bin/clang.exe" ]]; then
     MSYS_ENV="CLANG64"
   else
     MSYS_ENV="MINGW64"
   fi
 fi
 case "$MSYS_ENV" in
+  UCRT64)
+    SUBSYS_PREFIX="/ucrt64"
+    CC_BIN="gcc"
+    CXX_BIN="g++"
+    STRIP_BIN="strip"
+    LTO_FLAG="-flto"
+    STDCPP_STATIC_FLAGS="-l:libstdc++.a -l:libwinpthread.a"
+    STATIC_RT_LDFLAGS="-static-libgcc $STDCPP_STATIC_FLAGS"
+    ;;
   CLANG64)
     SUBSYS_PREFIX="/clang64"
     CC_BIN="clang"
@@ -51,7 +62,7 @@ case "$MSYS_ENV" in
     STATIC_RT_LDFLAGS="-static-libgcc $STDCPP_STATIC_FLAGS"
     ;;
   *)
-    echo "ERROR: Unsupported MSYSTEM '$MSYS_ENV' (expected CLANG64 or MINGW64)." >&2
+    echo "ERROR: Unsupported MSYSTEM '$MSYS_ENV' (expected UCRT64, CLANG64, or MINGW64)." >&2
     exit 1
     ;;
 esac
