@@ -49,7 +49,7 @@ windows = { version = "0.62", features = ["Foundation", "Media", "Win32_Graphics
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 # Dynamically link against system libsqlite3 on Linux/Unix instead of bundling SQLite (~1.5 MB).
-rusqlite = { version = "0.43", default-features = false, features = ["modern_sqlite"] }
+rusqlite = { version = "0.43", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # already in the tree through GPUI (ashpd); MPRIS for the desktop's media widget, see src/mpris.rs

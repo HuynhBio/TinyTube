@@ -3,7 +3,7 @@ name: Windows build
 on:
   push:
     branches: [main]
-    paths: ["src/**", "Cargo.toml", "Cargo.lock", "build.rs", "assets/**", "installer/**", ".github/workflows/windows.yml"]
+    paths: ["src/**", "vendor/**", "Cargo.toml", "Cargo.lock", "build.rs", "assets/**", "installer/**", ".github/workflows/windows.yml"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -108,7 +108,7 @@ jobs:
           Copy-Item target/release/tinytube.exe, third_party/mpv/libmpv-2.dll, README.md "dist/$name/"
           New-Item -ItemType File -Path "dist/$name/tinytube.portable" | Out-Null
           Copy-Item LICENSE "dist/$name/LICENSE.txt"
-          Copy-Item assets/licenses/libmpv-LICENSE.txt, assets/licenses/tinyasr-LICENSE.txt, assets/licenses/THIRD_PARTY_LICENSES.md "dist/$name/"
+          Copy-Item assets/licenses/libmpv-LICENSE.txt, assets/licenses/tinyasr-LICENSE.txt, assets/licenses/THIRD_PARTY_LICENSES.md, assets/licenses/UPSTREAM-MIT-LICENSE.txt "dist/$name/"
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
           Remove-Item -Recurse "dist/$name"
           Get-ChildItem dist

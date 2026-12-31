@@ -3,7 +3,7 @@ name: Linux build
 on:
   push:
     branches: [main]
-    paths: ["src/**", "Cargo.toml", "Cargo.lock", "build.rs", "packaging/linux/**", ".github/workflows/linux.yml"]
+    paths: ["src/**", "vendor/**", "Cargo.toml", "Cargo.lock", "build.rs", "packaging/linux/**", ".github/workflows/linux.yml"]
   # every pull request is built and its packages checked (no path filter, so the
   # required check always reports)
   pull_request:
@@ -16,8 +16,9 @@ permissions:
 
 jobs:
   linux:
-    # the oldest supported Ubuntu keeps the binary compatible with older glibc
-    runs-on: ubuntu-22.04
+    # Ubuntu 24.04 provides libsqlite3 >= 3.45 (required by rusqlite 0.43's dynamic link)
+    # and meson >= 1.3 for building the bundled AppImage libmpv stack.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
@@ -27,7 +28,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config cmake clang \
             libfontconfig1-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libvulkan-dev libssl-dev libzstd-dev
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libvulkan-dev libssl-dev \
+            libsqlite3-dev libzstd-dev libasound2-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -47,7 +49,7 @@ jobs:
           cp packaging/linux/tinytube.desktop packaging/linux/install.sh "dist/$name/"
           chmod +x "dist/$name/install.sh"
           cp assets/logo.png "dist/$name/tinytube.png"
-          cp LICENSE README.md assets/licenses/tinyasr-LICENSE.txt assets/licenses/THIRD_PARTY_LICENSES.md "dist/$name/"
+          cp LICENSE README.md assets/licenses/tinyasr-LICENSE.txt assets/licenses/THIRD_PARTY_LICENSES.md assets/licenses/UPSTREAM-MIT-LICENSE.txt "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           echo "file=dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
 
@@ -70,6 +72,7 @@ jobs:
           install -Dm644 LICENSE "$root/usr/share/doc/tinytube/LICENSE"
           install -Dm644 assets/licenses/tinyasr-LICENSE.txt "$root/usr/share/doc/tinytube/tinyasr-LICENSE.txt"
           install -Dm644 assets/licenses/THIRD_PARTY_LICENSES.md "$root/usr/share/doc/tinytube/THIRD_PARTY_LICENSES.md"
+          install -Dm644 assets/licenses/UPSTREAM-MIT-LICENSE.txt "$root/usr/share/doc/tinytube/UPSTREAM-MIT-LICENSE.txt"
           install -Dm644 README.md "$root/usr/share/doc/tinytube/README.md"
 
           # shared libraries the binary links against, as Debian package names
@@ -123,12 +126,9 @@ jobs:
       - name: Build libmpv for the AppImage
         run: |
           sudo apt-get install -y --no-install-recommends \
-            nasm ninja-build pkg-config python3-pip python3-jinja2 file \
+            nasm meson ninja-build pkg-config python3-jinja2 file \
             libssl-dev libass-dev \
             libpulse-dev libasound2-dev libva-dev libvdpau-dev
-          # mpv 0.42 needs libplacebo >= 7.387 (which needs meson >= 1.3);
-          # Ubuntu 22.04 ships neither (libplacebo 4.x, meson 0.61)
-          sudo pip3 install meson
 
           curl -sSLO https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
           curl -sSLo libplacebo-7.387.0.tar.gz https://github.com/haasn/libplacebo/archive/refs/tags/v7.387.0.tar.gz
@@ -216,6 +216,7 @@ jobs:
           install -Dm644 LICENSE "$app/usr/share/doc/tinytube/LICENSE"
           install -Dm644 assets/licenses/tinyasr-LICENSE.txt "$app/usr/share/doc/tinytube/tinyasr-LICENSE.txt"
           install -Dm644 assets/licenses/THIRD_PARTY_LICENSES.md "$app/usr/share/doc/tinytube/THIRD_PARTY_LICENSES.md"
+          install -Dm644 assets/licenses/UPSTREAM-MIT-LICENSE.txt "$app/usr/share/doc/tinytube/UPSTREAM-MIT-LICENSE.txt"
           mkdir -p "$app/usr/share/metainfo"
           sed "s|>tinytube.desktop<|>$cid.desktop<|" "packaging/linux/$cid.metainfo.xml" > "$app/usr/share/metainfo/$cid.metainfo.xml"
           desktop-file-validate "$app/usr/share/applications/$cid.desktop" || true
