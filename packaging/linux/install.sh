@@ -1,0 +1,35 @@
+#!/bin/sh
+# Installs TinyTube for the current user (no root needed).
+# Usage: ./install.sh            install
+#        ./install.sh --uninstall remove
+set -e
+here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+bin="$HOME/.local/bin"
+apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+
+if [ "$1" = "--uninstall" ]; then
+    rm -f "$bin/tinytube" "$apps/tinytube.desktop" "$icons/tinytube.png"
+    echo "TinyTube removed. Your data is still in ~/.local/share/TinyTube"
+    exit 0
+fi
+
+mkdir -p "$bin" "$apps" "$icons"
+install -m 755 "$here/tinytube" "$bin/tinytube"
+install -m 644 "$here/tinytube.png" "$icons/tinytube.png"
+escaped_bin=$(printf '%s' "$bin" | sed 's/[\\&|]/\\&/g')
+sed "s|^Exec=tinytube|Exec=\"$escaped_bin/tinytube\"|" "$here/tinytube.desktop" > "$apps/tinytube.desktop"
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps" >/dev/null 2>&1 || true
+# tinytube:// links (the browser userscript) open the app
+command -v xdg-mime >/dev/null 2>&1 && xdg-mime default tinytube.desktop x-scheme-handler/tinytube >/dev/null 2>&1 || true
+
+echo "TinyTube installed to $bin/tinytube"
+if ! ldconfig -p 2>/dev/null | grep -q "libmpv\.so"; then
+    echo
+    echo "TinyTube plays video through libmpv, which isn't installed yet:"
+    echo "  Debian/Ubuntu:  sudo apt install libmpv2   (Ubuntu 22.04: libmpv1)"
+    echo "  Fedora:         sudo dnf install mpv-libs"
+    echo "  Arch:           sudo pacman -S mpv"
+fi
+echo "Downloads above 360p use yt-dlp and FFmpeg. Install them with your package manager,"
+echo "or let TinyTube fetch them (Settings -> Downloads)."

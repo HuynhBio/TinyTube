@@ -1,0 +1,27 @@
+tinyasr & tinylid — Third-Party License Notice
+==============================================
+
+When built with the default `voice-search` feature enabled, TinyTube
+statically links the `tinyasr` Rust crate for on-device speech recognition
+and downloads quantized ASR packs (`*.tzf`), spoken language identification
+(`tinylid.bin`), and voice activity detection (`silero_vad.onnx`) on demand.
+
+Upstream projects & source code:
+- tinyasr & tinylid: https://github.com/dkaraush/tinyasr
+- Silero VAD: https://github.com/snakers4/silero-vad
+- YODAS v3 training corpus: https://huggingface.co/datasets/espnet/yodas3
+
+Licenses:
+- `tinyasr` (library, `tinylid`, and downloadable `.tzf` / `tinylid.bin` models)
+  is licensed under the GNU General Public License, Version 3.0 or later
+  (GPL-3.0-or-later). Consequently, distributed binaries compiled with the
+  `voice-search` feature enabled are subject to the terms of GPL-3.0-or-later.
+  Building TinyTube with `--no-default-features` omits `tinyasr`.
+- `Silero VAD` (`silero_vad.onnx`) is licensed under the MIT License.
+- `tinyasr` models were trained primarily on YODAS v3 (ESPnet, CC BY 3.0).
+
+Full license text:
+- GNU GPL v3: https://www.gnu.org/licenses/gpl-3.0.txt
+- Creative Commons Attribution 3.0 (CC BY 3.0): https://creativecommons.org/licenses/by/3.0/
+- MIT License: https://opensource.org/licenses/MIT
+

@@ -1,0 +1,123 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "Cargo.toml", "Cargo.lock", "build.rs", "assets/**", "installer/**", ".github/workflows/windows.yml"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Also build the installer and the zip"
+        type: boolean
+        default: false
+  # release.yml builds the release packages with this
+  workflow_call:
+    inputs:
+      package:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # libmpv is loaded at runtime, so building and testing don't need it
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Set up MSYS2 for minimal libmpv
+        if: inputs.package
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git curl tar xz diffutils patch
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+            mingw-w64-x86_64-make
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-python
+            mingw-w64-x86_64-meson
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-python-jinja
+            mingw-w64-x86_64-python-markupsafe
+            mingw-w64-x86_64-python-glad
+
+      - name: Build minimal libmpv
+        if: inputs.package
+        shell: msys2 {0}
+        run: bash tools/mpv-minimal/build-libmpv-windows.sh
+
+      - name: Check minimal libmpv loads standalone
+        if: inputs.package
+        shell: pwsh
+        run: |
+          $dll = Resolve-Path third_party/mpv/libmpv-2.dll
+          $size = (Get-Item $dll).Length
+          # 9.6 MiB cap for MINGW64 GCC builds (~8.2 MiB with CLANG64 -Oz/lld --icf=all)
+          if ($size -gt 10066329) { throw "libmpv-2.dll exceeds 9.6 MiB budget: $size bytes" }
+          Add-Type -Namespace Native -Name K32 -MemberDefinition @'
+            [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+            public static extern IntPtr LoadLibraryW(string p);
+            [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+            public static extern IntPtr GetModuleHandleW(string p);
+          '@
+          $m = [Native.K32]::LoadLibraryW($dll.Path)
+          if ($m -eq [IntPtr]::Zero) { throw "libmpv-2.dll did not load: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
+          if ([Native.K32]::GetModuleHandleW("vulkan-1.dll") -ne [IntPtr]::Zero) { throw "libmpv-2.dll unexpectedly loaded vulkan-1.dll" }
+          "minimal libmpv-2.dll loaded standalone ($size bytes)"
+
+      - name: Test minimal libmpv initialization
+        if: inputs.package
+        run: cargo test --release --locked windows_loader_tests
+
+      - name: Package
+        id: pkg
+        if: inputs.package
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          New-Item -ItemType Directory -Force dist | Out-Null
+
+          # installer
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress | Out-Null
+          }
+          & $iscc /Q "/DAppVersion=$version" installer\tinytube.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+          # zip: the app and minimal libmpv, to run without installing
+          $name = "TinyTube-$version-windows-x64"
+          New-Item -ItemType Directory -Force "dist/$name" | Out-Null
+          Copy-Item target/release/tinytube.exe, third_party/mpv/libmpv-2.dll, README.md "dist/$name/"
+          New-Item -ItemType File -Path "dist/$name/tinytube.portable" | Out-Null
+          Copy-Item LICENSE "dist/$name/LICENSE.txt"
+          Copy-Item assets/licenses/libmpv-LICENSE.txt, assets/licenses/tinyasr-LICENSE.txt, assets/licenses/THIRD_PARTY_LICENSES.md "dist/$name/"
+          Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse "dist/$name"
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.package
+        with:
+          name: windows-x64
+          path: |
+            dist/*-setup.exe
+            dist/*.zip
+          if-no-files-found: error

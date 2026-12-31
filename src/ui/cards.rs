@@ -1,0 +1,2198 @@
+//! Video / channel / playlist cards in YouTube desktop style.
+use super::*;
+use crate::i18n::{t, tf};
+use crate::api::types::*;
+use crate::store;
+use crate::ui::app::{MenuItem, Route, navigate, open_in_new_tab, open_menu};
+use crate::ui::widgets::has_text_selection;
+use gpui_kit::component::tooltip::Tooltip;
+use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+// ───────────────────────── watched progress cache ─────────────────────────
+
+#[derive(Default)]
+pub struct Watched(pub HashMap<String, (f64, f64)>);
+impl Global for Watched {}
+
+pub fn watched_progress(id: &str, cx: &App) -> Option<f32> {
+    if crate::incognito::active() {
+        return None;
+    }
+    let (p, d) = *cx.try_global::<Watched>()?.0.get(id)?;
+    if d > 0.0 {
+        Some((p / d).clamp(0.0, 1.0) as f32)
+    } else {
+        Some(0.0)
+    }
+}
+
+pub fn is_watched(id: &str, cx: &App) -> bool {
+    if crate::incognito::active() {
+        return false;
+    }
+    cx.try_global::<Watched>().map(|w| w.0.contains_key(id)).unwrap_or(false)
+}
+
+// ───────────────────────── DeArrow lazy lookups ─────────────────────────
+
+fn pending() -> &'static Mutex<HashSet<String>> {
+    static P: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+/// Returns (title, thumbnail) possibly replaced by DeArrow.
+fn branded_with(v: &VideoItem, s: &store::Settings, cx: &mut App) -> (SharedString, SharedString) {
+    if !s.dearrow_titles && !s.dearrow_thumbnails {
+        return (v.title.clone(), v.thumbnail.clone());
+    }
+    match crate::api::services::branding_cached(&v.id) {
+        Some(Some(b)) => {
+            let title = if s.dearrow_titles {
+                b.title.clone().map(SharedString::from).unwrap_or_else(|| v.title.clone())
+            } else {
+                v.title.clone()
+            };
+            let thumb = match (s.dearrow_thumbnails, b.thumbnail_time) {
+                (true, Some(t)) => crate::api::services::dearrow_thumbnail_url(&v.id, t).into(),
+                _ => v.thumbnail.clone(),
+            };
+            (title, thumb)
+        }
+        Some(None) => (v.title.clone(), v.thumbnail.clone()),
+        None => {
+            let id = v.id.clone();
+            if pending().lock().insert(id.clone()) {
+                cx.spawn(async move |cx| {
+                    let id2 = id.clone();
+                    blocking(move || crate::api::services::dearrow_branding(&id2)).await;
+                    // cached now; dropping the mark lets it be looked up again if the cache is trimmed
+                    pending().lock().remove(&id);
+                    // A page of cards asks for dozens of these at once: redraw once for
+                    // the answers that arrive together, not once per card (each redraw
+                    // lays out every view in the window).
+                    static REDRAW_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !REDRAW_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+                        REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+                        cx.update(crate::ui::app::notify_visible_pages);
+                    }
+                })
+                .detach();
+            }
+            (v.title.clone(), v.thumbnail.clone())
+        }
+    }
+}
+
+// ───────────────────────── shared pieces ─────────────────────────
+
+fn relative_time_cached(ts: i64) -> SharedString {
+    struct RelCache {
+        minute_bucket: i64,
+        lang: crate::i18n::AppLanguage,
+        entries: HashMap<i64, SharedString>,
+    }
+    static CACHE: OnceLock<Mutex<RelCache>> = OnceLock::new();
+    let minute_bucket = crate::api::json::now().div_euclid(60);
+    let lang = crate::i18n::language();
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new(RelCache {
+            minute_bucket,
+            lang,
+            entries: HashMap::new(),
+        })
+    });
+    let mut guard = cache.lock();
+    if guard.minute_bucket != minute_bucket || guard.lang != lang || guard.entries.len() >= 2048 {
+        guard.minute_bucket = minute_bucket;
+        guard.lang = lang;
+        guard.entries.clear();
+    }
+    if let Some(s) = guard.entries.get(&ts) {
+        return s.clone();
+    }
+    let s: SharedString = crate::api::json::relative_from_ts(ts).into();
+    guard.entries.insert(ts, s.clone());
+    s
+}
+
+fn meta_line_with(v: &VideoItem, s: &store::Settings) -> String {
+    let short_meta = if v.is_short
+        && ((s.show_shorts_date && v.published_text.is_none() && v.published_ts.is_none())
+            || (s.show_shorts_views && v.views_text.is_none()))
+    {
+        crate::api::streams::cached_short_meta(&v.id)
+    } else {
+        None
+    };
+    let mut parts: Vec<SharedString> = Vec::new();
+    let allow_views = !s.hide_view_counts && (!v.is_short || s.show_shorts_views);
+    if allow_views {
+        if let Some(vw) = &v.views_text {
+            parts.push(vw.clone());
+        } else if let Some(vw) = short_meta.as_ref().and_then(|(vw, _)| vw.as_ref()) {
+            parts.push(vw.clone().into());
+        }
+    }
+    if v.is_live {
+        if parts.is_empty() {
+            parts.push(t("LIVE").into());
+        }
+    } else if crate::feed::is_active_upcoming(v, crate::api::json::now())
+        && let Some(ts) = crate::feed::upcoming_start_time(v)
+        && let Some(dt) = {
+            use chrono::{Local, TimeZone};
+            Local.timestamp_opt(ts, 0).single()
+        }
+    {
+        parts.push(dt.format("%H:%M • %d/%m/%Y").to_string().into());
+    } else if !v.is_short || s.show_shorts_date {
+        if let Some(p) = &v.published_text {
+            parts.push(p.clone());
+        } else if let Some(ts) = v.published_ts.or_else(|| short_meta.and_then(|(_, ts)| ts)) {
+            parts.push(relative_time_cached(ts));
+        }
+    }
+    parts.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(", ")
+}
+
+/// youtube.com's green "Members only" line under a video's details.
+fn members_only_label(v: &VideoItem, p: Pal) -> Option<Div> {
+    v.is_members_only.then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.members)
+            .child(icon("circle-star").size_3p5().text_color(p.members))
+            .child(t("Members only"))
+    })
+}
+
+fn ai_pill_colors(status: crate::ai_detect::AiStatus) -> (Hsla, Hsla, Hsla) {
+    let mut bg: Hsla = rgb(0x0F1116).into();
+    bg.a = 0.90;
+    let (hex, border_alpha) = match status {
+        crate::ai_detect::AiStatus::Suspected => (0xffa000, 0.60),
+        crate::ai_detect::AiStatus::Ai | crate::ai_detect::AiStatus::UsesAi => (0x3ea6ff, 0.55),
+    };
+    let dot: Hsla = rgb(hex).into();
+    let mut border = dot;
+    border.a = border_alpha;
+    (bg, dot, border)
+}
+
+/// Compact pill in the top-left corner of a thumbnail when a video is AI, uses AI, or is suspected AI.
+fn ai_thumb_badge(v: &VideoItem, s: &store::Settings, cx: &App) -> Option<AnyElement> {
+    let _ = cx;
+    if !s.mark_ai_videos {
+        return None;
+    }
+    let det = crate::ai_detect::detect_video_cached(v)?;
+    let (bg, dot, border) = ai_pill_colors(det.status);
+    let tip_title = t(det.status.full_label()).to_string();
+    let tip_signal = t(&det.signal).to_string();
+    let tip = format!("{tip_title} · {tip_signal}");
+    Some(
+        div()
+            .id(SharedString::from(format!("ai-tb-{}", v.id)))
+            .absolute()
+            .top_1p5()
+            .left_1p5()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .px_2()
+            .py_0p5()
+            .rounded_full()
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .text_size(rems(0.6875))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(0xF3F4F6))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+            .child(t(det.status.short_label()).to_string())
+            .into_any_element(),
+    )
+}
+
+/// Inline badge under search results showing full AI classification and matched signal.
+fn ai_inline_label(v: &VideoItem, s: &store::Settings, p: Pal) -> Option<Div> {
+    if !s.mark_ai_videos {
+        return None;
+    }
+    let det = crate::ai_detect::detect_video_cached(v)?;
+    let (bg, dot, border) = ai_pill_colors(det.status);
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(rems(0.6875))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xF3F4F6))
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                    .child(t(det.status.full_label()).to_string()),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).truncate().child(t(&det.signal).to_string())),
+    )
+}
+
+#[derive(Default)]
+struct QualityProbeState {
+    queue: std::collections::VecDeque<String>,
+    attempted: HashSet<String>,
+    active: usize,
+}
+
+fn quality_probe_state() -> &'static Mutex<QualityProbeState> {
+    static STATE: OnceLock<Mutex<QualityProbeState>> = OnceLock::new();
+    STATE.get_or_init(Default::default)
+}
+
+/// Schedules a lightweight background probe (max 3 concurrent) to discover the
+/// highest playable online resolution for visible thumbnails.
+fn ensure_quality_probed(v: &VideoItem, s: &store::Settings, cx: &mut App) {
+    if !s.show_thumbnail_quality || v.id.is_empty() || v.is_upcoming || crate::offline::is_network_offline() {
+        return;
+    }
+    if crate::api::streams::cached_max_quality(&v.id).is_some() {
+        return;
+    }
+    const MAX_CONCURRENT: usize = 3;
+    const MAX_QUEUED: usize = 40;
+    {
+        let mut st = quality_probe_state().lock();
+        if st.attempted.len() >= 4000 {
+            st.attempted.clear();
+        }
+        if !st.attempted.insert(v.id.clone()) {
+            return;
+        }
+        while st.queue.len() >= MAX_QUEUED {
+            if let Some(evicted) = st.queue.pop_front() {
+                st.attempted.remove(&evicted);
+            }
+        }
+        st.queue.push_back(v.id.clone());
+        if st.active >= MAX_CONCURRENT {
+            return;
+        }
+        st.active += 1;
+    }
+
+    cx.spawn(async move |cx| {
+        loop {
+            let next = {
+                let mut st = quality_probe_state().lock();
+                match st.queue.pop_front() {
+                    Some(id) => Some(id),
+                    None => {
+                        st.active = st.active.saturating_sub(1);
+                        None
+                    }
+                }
+            };
+            let Some(id) = next else {
+                break;
+            };
+            let found = blocking(move || crate::api::streams::probe_max_quality(&id)).await;
+            if found.is_some() {
+                static QUALITY_REDRAW_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !QUALITY_REDRAW_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                        QUALITY_REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+                        cx.update(crate::ui::app::notify_visible_pages);
+                    })
+                    .detach();
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+fn bottom_left_badges(v: &VideoItem, s: &store::Settings, has_progress: bool) -> Option<AnyElement> {
+    let online_q = if s.show_thumbnail_quality && !crate::offline::is_network_offline() && !v.is_upcoming {
+        crate::api::streams::cached_max_quality(&v.id)
+    } else {
+        None
+    };
+    let offline_info = (s.offline_enabled && !v.is_live).then(|| crate::offline::info_for(&v.id)).flatten();
+    if online_q.is_none() && offline_info.is_none() {
+        return None;
+    }
+    let mut stack = div()
+        .absolute()
+        .bottom(if has_progress { px(6.) } else { px(4.) })
+        .left_1()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap_1();
+    if let Some(q) = online_q {
+        let label = format!("Online · {q}");
+        let tip = format!("Online ({q})");
+        let bg: Hsla = rgb(0x2563eb).into();
+        stack = stack.child(
+            div()
+                .id(SharedString::from(format!("on-badge-{}", v.id)))
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .bg(bg.opacity(0.92))
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(white())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(icon("globe").size_3().text_color(white()))
+                .child(label),
+        );
+    }
+    if let Some((_, quality, _)) = offline_info {
+        let short_q = t(crate::offline::quality_short_label(&quality));
+        let full_q = t(crate::offline::quality_label(&quality));
+        let label = format!("{} · {}", t("Offline"), short_q);
+        let tip = format!("{} ({})", t("Saved for offline"), full_q);
+        let bg: Hsla = rgb(0x16a34a).into();
+        stack = stack.child(
+            div()
+                .id(SharedString::from(format!("off-badge-{}", v.id)))
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .bg(bg.opacity(0.92))
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(white())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(icon("database").size_3().text_color(white()))
+                .child(label),
+        );
+    }
+    Some(stack.into_any_element())
+}
+
+fn badge(v: &VideoItem, st: &store::Settings, cx: &App) -> Option<AnyElement> {
+    let _ = cx;
+    let now = crate::api::json::now();
+    let is_upcoming = crate::feed::is_active_upcoming(v, now);
+    let upcoming_ts = if is_upcoming {
+        crate::feed::upcoming_start_time(v)
+    } else {
+        None
+    };
+    let (text, bg, badge_icon): (SharedString, Hsla, Option<&'static str>) = if v.is_live {
+        let show_cnt = !st.hide_view_counts && st.show_live_viewers;
+        let viewers = show_cnt
+            .then(|| v.views_text.as_deref().and_then(crate::feed::compact_viewers))
+            .flatten();
+        let label: SharedString = match viewers {
+            Some(cnt) => format!("{} · {cnt}", t("LIVE")).into(),
+            None => t("LIVE").into(),
+        };
+        (label, rgb(0xcc0000).into(), None)
+    } else if is_upcoming {
+        let label: SharedString = upcoming_ts
+            .and_then(|ts| {
+                use chrono::{Datelike, Local, TimeZone};
+                let now_dt = Local::now();
+                let dt = Local.timestamp_opt(ts, 0).single()?;
+                if dt.date_naive() == now_dt.date_naive() {
+                    let diff = ts - now_dt.timestamp();
+                    if diff <= 0 {
+                        let when = dt.format("%H:%M");
+                        Some(tf!("Live on {0}", when).into())
+                    } else if diff < 3600 {
+                        let mins = (diff / 60).max(1);
+                        Some(tf!("Live in {0}m", mins).into())
+                    } else {
+                        let hrs = diff / 3600;
+                        let mins = (diff % 3600) / 60;
+                        if mins == 0 {
+                            Some(tf!("Live in {0}h", hrs).into())
+                        } else {
+                            Some(tf!("Live in {0}h {1}m", hrs, mins).into())
+                        }
+                    }
+                } else {
+                    let fmt = if dt.year() == now_dt.year() { "%d/%m %H:%M" } else { "%d/%m/%Y %H:%M" };
+                    let when = dt.format(fmt);
+                    Some(tf!("Live on {0}", when).into())
+                }
+            })
+            .unwrap_or_else(|| t("Scheduled live").into());
+        (label, rgb(0xe11d48).into(), Some("radio"))
+    } else if v.is_short && v.duration_text.is_none() {
+        ("SHORTS".into(), hsla(0., 0., 0., 0.8), None)
+    } else {
+        (v.duration_text.clone()?, hsla(0., 0., 0., 0.8), None)
+    };
+    Some(
+        div()
+            .absolute()
+            .bottom_1()
+            .right_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_1p5()
+            .py_0p5()
+            .rounded_sm()
+            .bg(bg)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(white())
+            .when_some(badge_icon, |d, ic| d.child(icon(ic).size_3().text_color(white())))
+            .child(text)
+            .into_any_element(),
+    )
+}
+
+#[derive(Default)]
+struct AiProbeState {
+    queue: std::collections::VecDeque<(String, String, String)>,
+    attempted: HashSet<String>,
+    active: usize,
+}
+
+fn ai_probe_state() -> &'static Mutex<AiProbeState> {
+    static STATE: OnceLock<Mutex<AiProbeState>> = OnceLock::new();
+    STATE.get_or_init(Default::default)
+}
+
+/// Schedules a background `/next` check (capped at 4 concurrent requests)
+/// so videos carrying YouTube's official AI disclosure or AI cues in their description
+/// show their thumbnail badge automatically in search and feeds without opening the video.
+fn ensure_ai_probed(v: &VideoItem, s: &store::Settings, cx: &mut App) {
+    if !s.mark_ai_videos || !crate::ai_detect::needs_probe(v) {
+        return;
+    }
+    const MAX_CONCURRENT: usize = 4;
+    const MAX_QUEUED: usize = 60;
+    {
+        let mut st = ai_probe_state().lock();
+        if st.attempted.len() >= 4000 {
+            st.attempted.clear();
+        }
+        if !st.attempted.insert(v.id.clone()) {
+            return;
+        }
+        while st.queue.len() >= MAX_QUEUED {
+            if let Some((evicted_id, _, _)) = st.queue.pop_front() {
+                st.attempted.remove(&evicted_id);
+            }
+        }
+        st.queue.push_back((v.id.clone(), v.title.to_string(), v.channel_name.to_string()));
+        if st.active >= MAX_CONCURRENT {
+            return;
+        }
+        st.active += 1;
+    }
+
+    cx.spawn(async move |cx| {
+        loop {
+            let next = {
+                let mut st = ai_probe_state().lock();
+                match st.queue.pop_front() {
+                    Some(item) => Some(item),
+                    None => {
+                        st.active = st.active.saturating_sub(1);
+                        None
+                    }
+                }
+            };
+            let Some((id, title, channel)) = next else {
+                break;
+            };
+            let found = blocking(move || crate::ai_detect::probe_video(&id, &title, &channel)).await;
+            if found.is_some() {
+                static AI_REDRAW_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !AI_REDRAW_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+                        AI_REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+                        cx.update(crate::ui::app::notify_visible_pages);
+                    })
+                    .detach();
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+#[derive(Default)]
+struct UpcomingProbeState {
+    queue: std::collections::VecDeque<String>,
+    attempted: HashSet<String>,
+    active: usize,
+}
+
+fn upcoming_probe_state() -> &'static Mutex<UpcomingProbeState> {
+    static STATE: OnceLock<Mutex<UpcomingProbeState>> = OnceLock::new();
+    STATE.get_or_init(Default::default)
+}
+
+/// Fast background probe (max 6 concurrent) to fetch `scheduledStartTime` and authoritative
+/// Premiere vs Scheduled Live classification (`lengthSeconds > 0`) for visible upcoming thumbnails.
+fn ensure_upcoming_time_probed(v: &VideoItem, cx: &mut App) {
+    if !v.is_upcoming {
+        return;
+    }
+    probe_upcoming_video_id(&v.id, cx);
+}
+
+/// Schedules a deduplicated, rate-limited background `fetch_web_upcoming_slate` probe for an
+/// upcoming video ID so both cards and channel lists get authoritative timestamps and Premiere flags.
+pub fn probe_upcoming_video_id(video_id: &str, cx: &mut App) {
+    if video_id.is_empty() || crate::offline::is_network_offline() {
+        return;
+    }
+    if crate::api::streams::upcoming_slate(video_id).is_some()
+        || crate::api::streams::is_confirmed_not_upcoming(video_id)
+    {
+        return;
+    }
+    const MAX_CONCURRENT: usize = 6;
+    const MAX_QUEUED: usize = 40;
+    {
+        let mut st = upcoming_probe_state().lock();
+        if st.attempted.len() >= 1000 {
+            st.attempted.clear();
+        }
+        if !st.attempted.insert(video_id.to_string()) {
+            return;
+        }
+        while st.queue.len() >= MAX_QUEUED {
+            if let Some(evicted) = st.queue.pop_front() {
+                st.attempted.remove(&evicted);
+            }
+        }
+        st.queue.push_back(video_id.to_string());
+        if st.active >= MAX_CONCURRENT {
+            return;
+        }
+        st.active += 1;
+    }
+
+    cx.spawn(async move |cx| {
+        loop {
+            let next = {
+                let mut st = upcoming_probe_state().lock();
+                match st.queue.pop_front() {
+                    Some(id) => Some(id),
+                    None => {
+                        st.active = st.active.saturating_sub(1);
+                        None
+                    }
+                }
+            };
+            let Some(id) = next else {
+                break;
+            };
+            let probe_id = id.clone();
+            let found = blocking(move || crate::api::streams::fetch_web_upcoming_slate(&probe_id)).await;
+            if found.is_some() || crate::api::streams::is_confirmed_not_upcoming(&id) {
+                crate::feed::bump_status_generation();
+                static UP_REDRAW_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !UP_REDRAW_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(80)).await;
+                        UP_REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+                        cx.update(crate::ui::app::notify_visible_pages);
+                    })
+                    .detach();
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+fn thumbnail_with(v: &VideoItem, url: SharedString, w: Pixels, h: Pixels, radius: Pixels, s: &store::Settings, cx: &mut App) -> Div {
+    ensure_ai_probed(v, s, cx);
+    ensure_quality_probed(v, s, cx);
+    ensure_upcoming_time_probed(v, cx);
+    let p = pal(cx);
+    let progress = watched_progress(&v.id, cx);
+    let radius = radius * (s.thumb_radius / 12.0);
+    div()
+        .relative()
+        .w(w)
+        .h(h)
+        .flex_none()
+        .rounded(radius)
+        .overflow_hidden()
+        .bg(p.surface)
+        // the card's ratio: otherwise the image's own (4:3 for letterboxed
+        // sddefault/hqdefault) wins over the size, the image ends up taller than
+        // the card and shows top-aligned with the bottom cut off
+        // overflow_hidden clips to a rectangle, so the image rounds its own corners
+        .child({
+            if s.offline_enabled
+                && crate::offline::is_network_offline()
+                && let Some(local) = crate::offline::local_thumb_for(&v.id)
+            {
+                img(std::path::PathBuf::from(local))
+                    .size_full()
+                    .rounded(radius)
+                    .aspect_ratio(w / h)
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
+            } else {
+                let image = img(url.clone()).size_full().rounded(radius).aspect_ratio(w / h).object_fit(ObjectFit::Cover);
+                // a DeArrow frame the thumbnail service can't give falls back to YouTube's (#585)
+                if url != v.thumbnail && !v.thumbnail.is_empty() {
+                    let original = v.thumbnail.clone();
+                    image.with_fallback(move || img(original.clone()).size_full().rounded(radius).aspect_ratio(w / h).object_fit(ObjectFit::Cover).into_any_element()).into_any_element()
+                } else {
+                    image.into_any_element()
+                }
+            }
+        })
+        .child(crate::player::preview::slot_marker(&v.id, cx))
+        .children(ai_thumb_badge(v, s, cx))
+        .children(bottom_left_badges(v, s, progress.is_some_and(|p| p > 0.01)))
+        .children(badge(v, s, cx))
+        .when_some(progress.filter(|p| *p > 0.01), |d, pr| {
+            d.child(
+                // a rectangle would stick out past the rounded bottom corners, so the bar
+                // stops short of them
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(radius * 0.5)
+                    .right(radius * 0.5)
+                    .h(px(4.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(hsla(0., 0., 0.6, 0.6))
+                    .child(div().h_full().w(relative(pr)).rounded_full().bg(p.accent)),
+            )
+        })
+}
+
+pub fn download_menu_items(video: &VideoItem, anchor: Point<Pixels>) -> Vec<MenuItem> {
+    let mut items: Vec<_> = crate::downloads::FORMATS
+        .iter()
+        .map(|&(format, label, group)| {
+            let video = video.clone();
+            let icon = if format == "audio" { "music" } else { "film" };
+            MenuItem::new(icon, t(label), move |_, cx| {
+                crate::downloads::start(video.clone(), Some(format.into()), cx);
+            })
+            // lines between the recommended, MP4, any-codec and audio-only groups
+            .divider(group)
+        })
+        .collect();
+    for (i, &(format, label)) in crate::downloads::TRANSCRIPTS.iter().enumerate() {
+        let video = video.clone();
+        items.push(
+            MenuItem::new("captions", t(label), move |window, cx| {
+                super::transcript_menu::open_picker(anchor, &video, format, window, cx);
+            })
+            // the transcripts are a group of their own
+            .divider(i == 0),
+        );
+    }
+    items
+}
+
+pub fn video_menu_items(v: &VideoItem) -> Vec<MenuItem> {
+    video_menu_items_with(v, true, &[])
+}
+
+fn video_menu_items_with(v: &VideoItem, save_to_watch_later: bool, extra_save_items: &[MenuItem]) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    let offline_copy = (!v.is_live).then(|| crate::offline::info_for(&v.id)).flatten();
+    let net_offline = crate::offline::is_network_offline();
+
+    // ── Group 1: Playback & Open ──
+    if let Some((off_path, off_quality, off_video)) = offline_copy.clone() {
+        let q_short = t(crate::offline::quality_short_label(&off_quality));
+        items.push(MenuItem::new(
+            "database",
+            tf!("Watch offline ({0})", q_short),
+            move |window, cx| {
+                crate::ui::pages::offline::watch_offline(off_video.clone(), off_path.clone(), window, cx);
+            },
+        ));
+    }
+    {
+        let v1 = v.clone();
+        items.push(MenuItem::new("list-plus", t("Add to queue"), move |_, cx| {
+            crate::player::controller::enqueue(v1.clone(), cx);
+            toast(cx, t("Added to queue"));
+        }));
+    }
+    {
+        let route = if v.is_short { Route::Shorts(Some(v.id.clone())) } else { watch_route(v) };
+        if let Some((off_path, off_quality, off_video)) = offline_copy.clone() {
+            if net_offline {
+                let (v_tab, p_tab) = (off_video.clone(), off_path.clone());
+                items.push(MenuItem::new("app-window", t("Open in new tab"), move |window, cx| {
+                    crate::ui::app::open_in_new_tab_offline(v_tab.clone(), p_tab.clone(), false, window, cx);
+                }));
+                let (v_win, p_win) = (off_video.clone(), off_path.clone());
+                items.push(MenuItem::new("app-window", t("Open in new window"), move |window, cx| {
+                    crate::ui::app::open_new_window_offline(v_win.clone(), p_win.clone(), window, cx);
+                }));
+                let (v_inc, p_inc) = (off_video, off_path.clone());
+                items.push(MenuItem::new("incognito", t("Open in incognito tab"), move |window, cx| {
+                    crate::ui::app::open_in_new_tab_offline(v_inc.clone(), p_inc.clone(), true, window, cx);
+                }));
+                items.push(MenuItem::new("external-link", t("Open in external player"), move |_, cx| {
+                    crate::downloads::open_file(&off_path, cx);
+                }));
+            } else {
+                let q_short = t(crate::offline::quality_short_label(&off_quality));
+                let off_label = tf!("Watch offline ({0})", q_short);
+
+                let (r_tab, v_tab, p_tab) = (route.clone(), off_video.clone(), off_path.clone());
+                items.push(MenuItem::new("app-window", t("Open in new tab"), |_, _| {}).with_submenu(vec![
+                    MenuItem::new("globe", t("Play online"), move |window, cx| {
+                        crate::ui::app::open_in_new_tab(r_tab.clone(), false, window, cx);
+                    }),
+                    MenuItem::new("database", off_label.clone(), move |window, cx| {
+                        crate::ui::app::open_in_new_tab_offline(v_tab.clone(), p_tab.clone(), false, window, cx);
+                    }),
+                ]));
+
+                let (r_win, v_win, p_win) = (route.clone(), off_video.clone(), off_path.clone());
+                items.push(MenuItem::new("app-window", t("Open in new window"), |_, _| {}).with_submenu(vec![
+                    MenuItem::new("globe", t("Play online"), move |window, cx| {
+                        crate::ui::app::open_new_window_from(r_win.clone(), false, window, cx);
+                    }),
+                    MenuItem::new("database", off_label.clone(), move |window, cx| {
+                        crate::ui::app::open_new_window_offline(v_win.clone(), p_win.clone(), window, cx);
+                    }),
+                ]));
+
+                let (r_inc, v_inc, p_inc) = (route.clone(), off_video, off_path.clone());
+                items.push(MenuItem::new("incognito", t("Open in incognito tab"), |_, _| {}).with_submenu(vec![
+                    MenuItem::new("globe", t("Play online"), move |window, cx| {
+                        crate::ui::app::open_in_incognito_tab(r_inc.clone(), true, window, cx);
+                    }),
+                    MenuItem::new("database", off_label.clone(), move |window, cx| {
+                        crate::ui::app::open_in_new_tab_offline(v_inc.clone(), p_inc.clone(), true, window, cx);
+                    }),
+                ]));
+
+                let id_on = v.id.clone();
+                items.push(MenuItem::new("external-link", t("Open in external player"), |_, _| {}).with_submenu(vec![
+                    MenuItem::new("globe", t("Play online"), move |_, cx| {
+                        crate::downloads::open_external(&id_on, cx);
+                    }),
+                    MenuItem::new("database", off_label, move |_, cx| {
+                        crate::downloads::open_file(&off_path, cx);
+                    }),
+                ]));
+            }
+        } else {
+            let route_win = route.clone();
+            let route_incog = route.clone();
+            let id_ext = v.id.clone();
+            items.push(MenuItem::new("app-window", t("Open in new tab"), move |window, cx| {
+                crate::ui::app::open_in_new_tab(route.clone(), false, window, cx)
+            }));
+            items.push(MenuItem::new("app-window", t("Open in new window"), move |window, cx| {
+                crate::ui::app::open_new_window_from(route_win.clone(), false, window, cx);
+            }));
+            items.push(MenuItem::new("incognito", t("Open in incognito tab"), move |window, cx| {
+                crate::ui::app::open_in_incognito_tab(route_incog.clone(), true, window, cx)
+            }));
+            items.push(MenuItem::new("external-link", t("Open in external player"), move |_, cx| {
+                crate::downloads::open_external(&id_ext, cx);
+            }));
+        }
+    }
+
+    // ── Group 2: Save, Offline & Download ──
+    let save_start = items.len();
+    if save_to_watch_later {
+        let v2 = v.clone();
+        items.push(MenuItem::new("clock", t("Save to Watch later"), move |_, cx| {
+            if crate::incognito::active() {
+                toast(cx, t("Turn off Incognito to save videos to playlists"));
+                return;
+            }
+            let local = store::playlists().into_iter().find(|p| p.protected && p.name == "Watch later");
+            if let Some(wl) = &local {
+                store::playlist_add(wl.id, &v2);
+            }
+            if let Some(session) = crate::api::auth::session_identity() {
+                let id = v2.id.clone();
+                let saved_locally = local.is_some();
+                cx.spawn(async move |cx| {
+                    let result = blocking(move || crate::api::auth::set_account_playlist_saved(&session, "WL", &id, true)).await;
+                    cx.update(|cx| match result {
+                        Ok(()) => toast(cx, t("Saved to Watch later")),
+                        Err(_) if saved_locally => toast(cx, t("Saved locally. Couldn't save to YouTube Watch later")),
+                        Err(_) => toast(cx, t("Couldn't save to that YouTube playlist")),
+                    });
+                }).detach();
+            } else if local.is_some() {
+                toast(cx, t("Saved to Watch later"));
+            }
+        }));
+    }
+    items.extend(extra_save_items.iter().cloned());
+    {
+        let v3 = v.clone();
+        items.push(MenuItem::new("bookmark", t("Save to playlist…"), move |window, cx| {
+            crate::ui::app::open_save_dialog(v3.clone(), window, cx);
+        }));
+    }
+    if offline_copy.is_none() && store::settings_snapshot().offline_enabled && !v.is_live {
+        let v_off = v.clone();
+        items.push(MenuItem::new("database", t("Save for offline"), move |_, cx| {
+            crate::offline::save_video(v_off.clone(), cx);
+        }));
+    }
+    {
+        let v4 = v.clone();
+        items.push(MenuItem::new("download", t("Download"), move |_, cx| {
+            crate::downloads::start(v4.clone(), None, cx);
+        }));
+    }
+    if let Some(first) = items.get_mut(save_start) {
+        first.divider = true;
+    }
+
+    // ── Group 3: Copy & Share ──
+    let share_start = items.len();
+    {
+        let id = v.id.clone();
+        items.push(MenuItem::new("link", t("Copy link"), move |_, cx| {
+            copy_to_clipboard(format!("https://www.youtube.com/watch?v={id}"), cx);
+        }));
+    }
+    let title_copy = if store::settings_snapshot().dearrow_titles {
+        crate::api::services::branding_cached(&v.id).flatten().and_then(|b| b.title).unwrap_or_else(|| v.title.to_string())
+    } else {
+        v.title.to_string()
+    };
+    if !title_copy.is_empty() {
+        items.push(MenuItem::new("copy", t("Copy title"), move |_, cx| {
+            copy_text_to_clipboard(title_copy.clone(), cx);
+        }));
+    }
+    {
+        let id2 = v.id.clone();
+        items.push(MenuItem::new("globe", t("Open on YouTube"), move |_, _| {
+            crate::ui::open_web_detached(&format!(
+                "https://www.youtube.com/watch?v={}",
+                crate::api::http::urlencode(&id2)
+            ));
+        }));
+    }
+    if let Some(first) = items.get_mut(share_start) {
+        first.divider = true;
+    }
+
+    // ── Group 4: Channel & Feed Controls ──
+    let feed_start = items.len();
+    if let Some(cid) = v.channel_id.clone() {
+        let fav_cid = cid.clone();
+        let fav_name = v.channel_name.clone();
+        let fav_av = v.channel_avatar.clone();
+        let is_fav = store::is_favorite_channel(&fav_cid);
+        items.push(MenuItem::new(
+            "pin",
+            t(if is_fav { "Unpin from favorite channels" } else { "Pin to favorite channels" }),
+            move |_, cx| {
+                let pinned = store::toggle_favorite_channel(&fav_cid, &fav_name, fav_av.as_deref());
+                toast(
+                    cx,
+                    if pinned {
+                        tf!("Pinned {0} to favorite channels", fav_name)
+                    } else {
+                        tf!("Unpinned {0} from favorite channels", fav_name)
+                    },
+                );
+                crate::ui::app::notify_visible_pages_and_shell(cx);
+            },
+        ));
+    }
+    {
+        let hid = v.clone();
+        items.push(MenuItem::new("eye-off", t("Hide video"), move |_, cx| hide_video(&hid, cx)));
+    }
+    if let Some(token) = v.feedback_token.clone().filter(|_| crate::api::history::Account::current().is_some()) {
+        let v_ni = v.clone();
+        items.push(MenuItem::new("thumbs-down", t("Not interested"), move |_, cx| not_interested(&v_ni, &token, cx)));
+    }
+    if let Some(cid) = v.channel_id.clone() {
+        let name = v.channel_name.to_string();
+        items.push(MenuItem::new("ban", t("Don't recommend channel"), move |_, cx| {
+            let (cid, name) = (cid.clone(), name.clone());
+            store::update_settings(|s| {
+                if !s.blocked_channels.iter().any(|(i, _)| *i == cid) {
+                    s.blocked_channels.push((cid, name));
+                }
+            });
+            toast(cx, t("Channel blocked. Manage in Settings → Content filters"));
+            crate::ui::app::notify_visible_pages(cx);
+        }));
+    }
+    if is_watched_in_history(&v.id) {
+        let id3 = v.id.clone();
+        items.push(MenuItem::new("eye-off", t("Remove from history"), move |_, cx| {
+            store::history_remove(&id3);
+            cx.default_global::<Watched>().0.remove(&id3);
+            crate::ui::app::notify_visible_pages(cx);
+        }));
+    }
+    if let Some(first) = items.get_mut(feed_start) {
+        first.divider = true;
+    }
+
+    items
+}
+
+/// How long a hide's Undo stays in the toast: youtube.com keeps it about five seconds.
+const UNDO_TOAST: Duration = Duration::from_secs(5);
+
+/// Hides a video from feeds; the toast's Undo brings it back.
+fn hide_video(v: &VideoItem, cx: &mut App) {
+    let (id, title) = (v.id.clone(), v.title.to_string());
+    if store::settings_snapshot().hidden_videos.iter().any(|(i, _)| *i == id) {
+        return;
+    }
+    crate::player::preview::stop(cx);
+    store::update_settings(|s| {
+        if !s.hidden_videos.iter().any(|(i, _)| *i == id) {
+            s.hidden_videos.push((id.clone(), title));
+        }
+    });
+    let undo_id = id.clone();
+    let undo: WindowAction = Arc::new(move |_window, cx| unhide_video(&undo_id, cx));
+    toast_with_actions_for(cx, t("Video hidden"), vec![(t("Undo").into(), undo)], UNDO_TOAST);
+    crate::ui::app::notify_visible_pages(cx);
+}
+
+/// Takes a video back out of `hidden_videos` (the toast's Undo).
+fn unhide_video(id: &str, cx: &mut App) {
+    store::update_settings(|s| s.hidden_videos.retain(|(v, _)| v != id));
+    crate::ui::app::notify_visible_pages(cx);
+}
+
+/// youtube.com's "Not interested": sends the item's feedback token to the
+/// account, then hides the video. No Undo: the local card can come back, but
+/// the recommendation signal itself cannot be taken back.
+fn not_interested(v: &VideoItem, token: &str, cx: &mut App) {
+    let Some(account) = crate::api::history::Account::current() else { return };
+    let (token, id, title) = (token.to_string(), v.id.clone(), v.title.to_string());
+    cx.spawn(async move |cx| {
+        let result = blocking(move || account.feedback(&token)).await;
+        cx.update(|cx| match result {
+            Ok(()) => {
+                store::update_settings(|s| {
+                    if !s.hidden_videos.iter().any(|(i, _)| *i == id) {
+                        s.hidden_videos.push((id.clone(), title));
+                    }
+                });
+                crate::ui::app::notify_visible_pages(cx);
+            }
+            Err(_) => toast(cx, t("Something went wrong")),
+        });
+    })
+    .detach();
+}
+
+/// Top-right × on a video card; same as the menu's Hide video. Shown while the
+/// pointer is over the card, like its hover backdrop.
+fn hide_button(id: SharedString, v: &VideoItem, cx: &App) -> Stateful<Div> {
+    let p = pal(cx);
+    let v = v.clone();
+    div()
+        .id(id)
+        .absolute()
+        .top(px(14.))
+        .right(px(14.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(24.))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(hsla(0., 0., 0., 0.55))
+        .hover(move |s| s.bg(p.surface_3))
+        .invisible()
+        .group_hover("card", |s| s.visible())
+        .child(icon("x").size_3p5().text_color(white()))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            hide_video(&v, cx);
+        })
+}
+
+fn is_watched_in_history(id: &str) -> bool {
+    store::progress_map().contains_key(id)
+}
+
+fn more_button(id: SharedString, v: &VideoItem, cx: &App) -> Stateful<Div> {
+    more_button_with(id, v, MenuExtra::default(), cx)
+}
+
+/// Extra items for a card's menu.
+#[derive(Clone, Default)]
+pub struct MenuExtra {
+    pub items: Vec<MenuItem>,
+    /// the card is in Watch later: the items take the place of "Save to Watch later"
+    pub replaces_watch_later: bool,
+}
+
+impl From<Vec<MenuItem>> for MenuExtra {
+    fn from(items: Vec<MenuItem>) -> Self {
+        Self { items, replaces_watch_later: false }
+    }
+}
+
+/// The video's menu; `extra` items go into the Save group.
+fn menu_with(v: &VideoItem, extra: &MenuExtra) -> Vec<MenuItem> {
+    video_menu_items_with(v, !extra.replaces_watch_later, &extra.items)
+}
+
+/// A right click on a card opens the same menu as its three-dots button.
+fn right_click_menu(v: &VideoItem, extra: MenuExtra) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    let v = v.clone();
+    move |ev, window, cx| {
+        cx.stop_propagation();
+        let mut items = selected_text_item(window, cx);
+        let has_sel = !items.is_empty();
+        let mut card_items = menu_with(&v, &extra);
+        if has_sel && let Some(first) = card_items.first_mut() {
+            first.divider = true;
+        }
+        items.extend(card_items);
+        open_menu(ev.position, items, window, cx);
+    }
+}
+
+/// "Copy" and "Translate" for text selected in the window: they lead a card's right-click menu.
+fn selected_text_item(window: &mut Window, cx: &mut App) -> Vec<MenuItem> {
+    let selected = gpui_kit::base::TextSelection::selected_text(window, cx).trim().to_string();
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    let copy_str = selected.clone();
+    let mut items = vec![MenuItem::new("copy", t("Copy"), move |_, cx| {
+        copy_text_to_clipboard(copy_str.clone(), cx);
+    })];
+    if !crate::offline::is_network_offline() && crate::api::translate::is_translatable(&selected) {
+        let (_, raw_name) = crate::api::translate::configured_target();
+        let target_name = t(raw_name);
+        let tr_str = selected;
+        items.push(MenuItem::new("globe", tf!("Translate to {0}", target_name), move |window, cx| {
+            crate::ui::app::translate_selection(tr_str.clone(), window, cx);
+        }));
+    }
+    items
+}
+
+/// Horizontal/vertical chrome added by the Hover Card container (`p_2()` + `border_1()`).
+pub const CARD_CHROME_PX: f32 = 18.0;
+
+/// Concentric thumbnail radius inside a padded card, adapted to the active `UiStyle`.
+fn card_thumb_radius(p: Pal) -> Pixels {
+    px(match p.style {
+        store::UiStyle::Obsidian => 9.0,
+        store::UiStyle::Cinema => 10.0,
+        store::UiStyle::Bento => 12.0,
+        store::UiStyle::Tiling => 2.0,
+        store::UiStyle::Editorial => 8.0,
+    })
+}
+
+/// Applies the 5-preset Hover Card surface & border tokens without causing layout shift on hover.
+fn apply_card_surface(d: Stateful<Div>, p: Pal) -> Stateful<Div> {
+    let transparent = hsla(0., 0., 0., 0.);
+    let d = d.p_2().rounded(p.metrics.radius_card).border_1();
+    match p.style {
+        store::UiStyle::Obsidian | store::UiStyle::Editorial => d
+            .border_color(transparent)
+            .hover(move |s| s.bg(p.surface_2).border_color(p.border_subtle)),
+        store::UiStyle::Cinema => d
+            .border_color(transparent)
+            .hover(move |s| s.bg(p.surface_2).border_color(p.accent_border)),
+        store::UiStyle::Bento => d
+            .bg(p.surface_2)
+            .border_color(p.border_subtle)
+            .hover(move |s| s.bg(p.surface_3).border_color(p.border_strong)),
+        store::UiStyle::Tiling => d
+            .bg(p.surface_1)
+            .border_color(p.border_subtle)
+            .hover(move |s| s.bg(p.surface_2).border_color(p.border_strong)),
+    }
+}
+
+/// A card's three-dots button, shown while the pointer is over the card. `menu`
+/// is built when the button opens it.
+fn menu_button(id: SharedString, menu: impl Fn() -> Vec<MenuItem> + 'static, cx: &App) -> Stateful<Div> {
+    let p = pal(cx);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size_8()
+        .rounded_full()
+        .cursor_pointer()
+        .invisible()
+        .group_hover("card", |s| s.visible())
+        .hover(move |s| s.bg(p.surface_3))
+        .child(icon("ellipsis-vertical").size_4().text_color(p.text_primary))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |ev, window, cx| {
+            cx.stop_propagation();
+            open_menu(ev.position(), menu(), window, cx);
+        })
+}
+
+/// A video card's three-dots button; `extra` items go into the menu after
+/// "Save to playlist…".
+fn more_button_with(id: SharedString, v: &VideoItem, extra: MenuExtra, cx: &App) -> Stateful<Div> {
+    let v = v.clone();
+    menu_button(id, move || menu_with(&v, &extra), cx)
+}
+
+fn watch_route(v: &VideoItem) -> Route {
+    // the title a background tab opened from this card shows (#386)
+    crate::ui::app::remember_title(&v.id, &v.title);
+    match &v.playlist_id {
+        // a show's own list ("OL…") plays the latest episode with the episodes queued,
+        // a YouTube Mix ("RD…") the song with the radio queued after it
+        Some(list) if list.starts_with("OL") || list.starts_with("RD") => {
+            Route::Watch { id: v.id.clone(), playlist: Some(list.clone()), start: None }
+        }
+        // any other show opens its page, a list of episodes, like on YouTube
+        Some(list) => Route::Playlist(list.clone()),
+        None => Route::Watch { id: v.id.clone(), playlist: None, start: None },
+    }
+}
+
+fn video_title(id: impl Into<ElementId>, title: SharedString) -> Stateful<Div> {
+    let full_title = title.clone();
+    div()
+        .id("video-title")
+        .text_ellipsis().line_clamp(2)
+        .tooltip(move |window, cx| Tooltip::new(full_title.clone()).max_w(px(420.)).build(window, cx))
+        .child(gpui_kit::base::SelectableText::new(id, title))
+}
+
+pub(crate) fn middle_click_tab(route: Route) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        if let ClickEvent::Mouse(click) = event
+            && click.down.button == MouseButton::Middle && click.up.button == MouseButton::Middle {
+                cx.stop_propagation();
+                open_in_new_tab(route.clone(), false, window, cx);
+            }
+    }
+}
+
+// ───────────────────────── grid card (home / subscriptions / channel) ─────────────────────────
+
+/// Starts resolving a video's streams when the pointer rests on its thumbnail,
+/// so playback begins almost immediately on click.
+fn prefetch_hover(id: &str) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let id = id.to_string();
+    move |hovered, _, cx| {
+        if *hovered && !crate::incognito::active() {
+            crate::api::streams::prefetch_on_hover(&id);
+        }
+        crate::player::preview::hover(&id, *hovered, cx);
+    }
+}
+
+/// Starts resolving streams immediately on primary pointer press, saving the
+/// mousedown-to-mouseup gap while respecting Incognito mode.
+fn prefetch_mouse_down(id: &str) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    let id = id.to_string();
+    move |_, _, _| {
+        if !crate::incognito::active() {
+            crate::api::streams::prefetch(&id);
+        }
+    }
+}
+
+pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App) -> AnyElement {
+    let s = store::settings_snapshot();
+    video_card_with_settings(v, width, show_channel, &s, cx)
+}
+
+fn video_card_with_settings(v: &VideoItem, width: Pixels, show_channel: bool, s: &store::Settings, cx: &mut App) -> AnyElement {
+    if v.is_short {
+        return shorts_card_with_prepare_and_settings(v, width.min(px(240.)), None, s, cx);
+    }
+    let p = pal(cx);
+    let (title, thumb) = branded_with(v, s, cx);
+    let thumb_w = (width - px(CARD_CHROME_PX)).max(px(64.));
+    let h = thumb_w * (9. / 16.);
+    let route = watch_route(v);
+    let channel_route = v.channel_id.clone().map(Route::Channel);
+    let meta = meta_line_with(v, s);
+    let show_avatar = show_channel && !s.hide_channel_avatars;
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("vc-{}", v.id)))
+            .on_hover(prefetch_hover(&v.id))
+            .relative()
+            .flex()
+            .flex_col()
+            .w(width)
+            .gap_2p5()
+            .cursor_pointer()
+            .group("card"),
+        p,
+    )
+    .on_aux_click(middle_click_tab(route.clone()))
+    .on_mouse_down(MouseButton::Left, prefetch_mouse_down(&v.id))
+    .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(route.clone(), window, cx)
+    })
+    .child(thumbnail_with(v, thumb, thumb_w, h, card_thumb_radius(p), s, cx))
+    .when(s.hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("vh-{}", v.id)), v, cx)))
+    .child(
+        div()
+            .flex()
+            .gap_2p5()
+            .w_full()
+            .when(show_avatar, |d| {
+                let cr = channel_route.clone();
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("va-{}", v.id)))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(r) = cr.clone() {
+                                navigate(r, window, cx);
+                            }
+                        })
+                        .child(avatar_stack(v.channel_avatar.as_deref(), &v.channel_avatars, px(36.), &v.channel_name, cx)),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        video_title(SharedString::from(format!("vct-{}", v.id)), title)
+                            .text_size(rems(0.9375))
+                            .line_height(rems(1.3))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text_primary),
+                    )
+                    .when(show_channel && !v.channel_name.is_empty(), |d| {
+                        let cr = channel_route.clone();
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("vn-{}", v.id)))
+                                .self_start()
+                                .max_w_full()
+                                .text_size(rems(0.8125))
+                                .text_color(p.text_secondary)
+                                .hover(move |s| s.text_color(p.text_primary))
+                                .truncate()
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    if has_text_selection(window, cx) {
+                                        return;
+                                    }
+                                    if let Some(r) = cr.clone() {
+                                        navigate(r, window, cx);
+                                    }
+                                })
+                                .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vcn-{}", v.id)), v.channel_name.clone())),
+                        )
+                    })
+                    .child(div().text_size(rems(0.8125)).text_color(p.text_secondary).truncate().child(meta))
+                    .children(members_only_label(v, p)),
+            )
+            .child(more_button(SharedString::from(format!("vm-{}", v.id)), v, cx)),
+    )
+    .into_any_element()
+}
+
+#[derive(Default)]
+struct ShortMetaProbeState {
+    queue: std::collections::VecDeque<String>,
+    attempted: HashSet<String>,
+    active: usize,
+}
+
+fn short_meta_probe_state() -> &'static Mutex<ShortMetaProbeState> {
+    static STATE: OnceLock<Mutex<ShortMetaProbeState>> = OnceLock::new();
+    STATE.get_or_init(Default::default)
+}
+
+/// Lightweight background probe (max 4 concurrent) to fetch upload date & views for visible Shorts cards.
+fn ensure_short_meta_probed(v: &VideoItem, st_cfg: &store::Settings, cx: &mut App) {
+    let need_date = st_cfg.show_shorts_date && v.published_text.is_none() && v.published_ts.is_none();
+    let need_views = !st_cfg.hide_view_counts && st_cfg.show_shorts_views && v.views_text.is_none();
+    if !v.is_short
+        || v.id.is_empty()
+        || v.is_upcoming
+        || (!need_date && !need_views)
+        || crate::offline::is_network_offline()
+    {
+        return;
+    }
+    if crate::api::streams::cached_short_meta(&v.id).is_some() {
+        return;
+    }
+    const MAX_CONCURRENT: usize = 4;
+    const MAX_QUEUED: usize = 40;
+    {
+        let mut st = short_meta_probe_state().lock();
+        if st.attempted.len() >= 4000 {
+            st.attempted.clear();
+        }
+        if !st.attempted.insert(v.id.clone()) {
+            return;
+        }
+        while st.queue.len() >= MAX_QUEUED {
+            if let Some(evicted) = st.queue.pop_front() {
+                st.attempted.remove(&evicted);
+            }
+        }
+        st.queue.push_back(v.id.clone());
+        if st.active >= MAX_CONCURRENT {
+            return;
+        }
+        st.active += 1;
+    }
+
+    cx.spawn(async move |cx| {
+        loop {
+            let next = {
+                let mut st = short_meta_probe_state().lock();
+                match st.queue.pop_front() {
+                    Some(id) => Some(id),
+                    None => {
+                        st.active = st.active.saturating_sub(1);
+                        None
+                    }
+                }
+            };
+            let Some(id) = next else {
+                break;
+            };
+            let found = blocking(move || crate::api::streams::probe_short_meta(&id)).await;
+            if found.is_some() {
+                static SM_REDRAW_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SM_REDRAW_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                        SM_REDRAW_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+                        cx.update(crate::ui::app::notify_visible_pages);
+                    })
+                    .detach();
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+pub fn shorts_card(v: &VideoItem, width: Pixels, cx: &mut App) -> AnyElement {
+    let s = store::settings_snapshot();
+    shorts_card_with_settings(v, width, &s, cx)
+}
+
+pub fn shorts_card_with_settings(v: &VideoItem, width: Pixels, s: &store::Settings, cx: &mut App) -> AnyElement {
+    shorts_card_with_prepare_and_settings(v, width, None, s, cx)
+}
+
+/// Like [`shorts_card`], but runs an optional `prepare_shorts` hook right before opening
+/// `Route::Shorts(...)` (used by ChannelPage's Shorts tab to seed the channel's Shorts list).
+pub fn shorts_card_with_prepare(
+    v: &VideoItem,
+    width: Pixels,
+    prepare_shorts: Option<Arc<dyn Fn() + Send + Sync>>,
+    cx: &mut App,
+) -> AnyElement {
+    let s = store::settings_snapshot();
+    shorts_card_with_prepare_and_settings(v, width, prepare_shorts, &s, cx)
+}
+
+fn shorts_card_with_prepare_and_settings(
+    v: &VideoItem,
+    width: Pixels,
+    prepare_shorts: Option<Arc<dyn Fn() + Send + Sync>>,
+    s: &store::Settings,
+    cx: &mut App,
+) -> AnyElement {
+    ensure_short_meta_probed(v, s, cx);
+    let p = pal(cx);
+    let (title, thumb) = branded_with(v, s, cx);
+    let meta = meta_line_with(v, s);
+    let shorts_in_player = s.shorts_in_player;
+    let route = if shorts_in_player {
+        watch_route(v)
+    } else {
+        Route::Shorts(Some(v.id.clone()))
+    };
+    let thumb_w = (width - px(CARD_CHROME_PX)).max(px(64.));
+    let h = thumb_w * (16. / 9.);
+    let aux_route = route.clone();
+    let aux_prep = prepare_shorts.clone();
+    let click_prep = prepare_shorts;
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("sc-{}", v.id)))
+            .relative()
+            .flex()
+            .flex_col()
+            .w(width)
+            .gap_2()
+            .cursor_pointer()
+            .group("card"),
+        p,
+    )
+    .on_aux_click(move |event, window, cx| {
+        if let ClickEvent::Mouse(click) = event
+            && click.down.button == MouseButton::Middle
+            && click.up.button == MouseButton::Middle
+        {
+            cx.stop_propagation();
+            if !shorts_in_player
+                && let Some(prep) = &aux_prep
+            {
+                prep();
+            }
+            open_in_new_tab(aux_route.clone(), false, window, cx);
+        }
+    })
+    .on_mouse_down(MouseButton::Left, prefetch_mouse_down(&v.id))
+    .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        if !shorts_in_player
+            && let Some(prep) = &click_prep
+        {
+            prep();
+        }
+        navigate(route.clone(), window, cx)
+    })
+    .child(thumbnail_with(v, thumb, thumb_w, h, card_thumb_radius(p), s, cx))
+    .when(s.hide_button_on_cards, |d| d.child(hide_button(SharedString::from(format!("sh-{}", v.id)), v, cx)))
+    .child(
+        div()
+            .flex()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(video_title(SharedString::from(format!("sct-{}", v.id)), title).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary))
+                    .when(!meta.is_empty(), |d| d.child(div().text_xs().text_color(p.text_secondary).truncate().child(meta))),
+            )
+            .child(more_button(SharedString::from(format!("sm-{}", v.id)), v, cx)),
+    )
+    .into_any_element()
+}
+
+// ───────────────────────── list row (search results) ─────────────────────────
+
+pub fn video_row(v: &VideoItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
+    let s = store::settings_snapshot();
+    let p = pal(cx);
+    let (title, thumb) = branded_with(v, &s, cx);
+    let route = watch_route(v);
+    let channel_route = v.channel_id.clone().map(Route::Channel);
+    let meta = meta_line_with(v, &s);
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("vr-{}", v.id)))
+            .on_hover(prefetch_hover(&v.id))
+            .relative()
+            .flex()
+            .gap_4()
+            .w_full()
+            .cursor_pointer()
+            .group("card"),
+        p,
+    )
+    .on_aux_click(middle_click_tab(route.clone()))
+    .on_mouse_down(MouseButton::Left, prefetch_mouse_down(&v.id))
+    .on_mouse_down(MouseButton::Right, right_click_menu(v, MenuExtra::default()))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(route.clone(), window, cx)
+    })
+    .child(thumbnail_with(v, thumb, thumb_w, thumb_w * (9. / 16.), card_thumb_radius(p), &s, cx))
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(video_title(SharedString::from(format!("vrt-{}", v.id)), title).flex_1().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary))
+                    .child(more_button(SharedString::from(format!("vrm-{}", v.id)), v, cx)),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).child(meta))
+            .children(members_only_label(v, p))
+            .children(ai_inline_label(v, &s, p))
+            .when(!v.channel_name.is_empty(), |d| {
+                let cr = channel_route.clone();
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("vrc-{}", v.id)))
+                        .self_start()
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_2()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .hover(move |s| s.text_color(p.text_primary))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            if has_text_selection(window, cx) {
+                                return;
+                            }
+                            if let Some(r) = cr.clone() {
+                                navigate(r, window, cx);
+                            }
+                        })
+                        .child(avatar_stack(v.channel_avatar.as_deref(), &v.channel_avatars, px(24.), &v.channel_name, cx))
+                        .child(div().min_w_0().truncate().child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vrcn-{}", v.id)), v.channel_name.clone()))),
+                )
+            })
+            .when_some(v.description_snippet.clone(), |d, s| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .text_ellipsis().line_clamp(2)
+                        .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("vrd-{}", v.id)), s)),
+                )
+            }),
+    )
+    .into_any_element()
+}
+
+/// Compact playlist or queue row with its own menu actions.
+pub fn compact_row_with(v: &VideoItem, active: bool, on_click: Option<WindowAction>, extra: impl Into<MenuExtra>, cx: &mut App) -> AnyElement {
+    compact_row(v, size(px(168.), px(94.)), active, on_click, extra, cx)
+}
+
+/// A compact row with its thumbnail at `thumb_size`; `extra` items go into the video's menu.
+pub fn compact_row(v: &VideoItem, thumb_size: Size<Pixels>, active: bool, on_click: Option<WindowAction>, extra: impl Into<MenuExtra>, cx: &mut App) -> AnyElement {
+    let s = store::settings_snapshot();
+    compact_row_with_settings(v, thumb_size, active, on_click, extra, &s, cx)
+}
+
+/// Like [`compact_row`], reusing a caller-hoisted [`store::Settings`] snapshot.
+pub fn compact_row_with_settings(
+    v: &VideoItem,
+    thumb_size: Size<Pixels>,
+    active: bool,
+    on_click: Option<WindowAction>,
+    extra: impl Into<MenuExtra>,
+    s: &store::Settings,
+    cx: &mut App,
+) -> AnyElement {
+    let extra = extra.into();
+    let p = pal(cx);
+    let (title, thumb) = branded_with(v, s, cx);
+    let thumb = if thumb == v.thumbnail {
+        v.compact_thumbnail.clone().map(SharedString::from).unwrap_or(thumb)
+    } else {
+        thumb
+    };
+    let route = watch_route(v);
+    div()
+        .id(SharedString::from(format!("cr-{}", v.id)))
+        .on_hover(prefetch_hover(&v.id))
+        .flex()
+        .gap_2()
+        .w_full()
+        .p_1()
+        .rounded_lg()
+        .cursor_pointer()
+        .group("card")
+        .when(active, |d| d.bg(p.hover))
+        .hover(move |s| s.bg(p.surface))
+        .on_aux_click(middle_click_tab(route.clone()))
+        .on_mouse_down(MouseButton::Left, prefetch_mouse_down(&v.id))
+        .on_mouse_down(MouseButton::Right, right_click_menu(v, extra.clone()))
+        .on_click(move |_, window, cx| {
+            if has_text_selection(window, cx) {
+                return;
+            }
+            match &on_click {
+                Some(f) => f(window, cx),
+                None => navigate(route.clone(), window, cx),
+            }
+        })
+        .child(thumbnail_with(v, thumb, thumb_size.width, thumb_size.height, px(8.), s, cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(video_title(SharedString::from(format!("crt-{}", v.id)), title).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text))
+                .when(!v.channel_name.is_empty(), |d| {
+                    // the channel name opens the channel, like on youtube.com; the rest of the row opens the video
+                    let cid = v.channel_id.clone();
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("crc-{}", v.id)))
+                            .self_start()
+                            .max_w_full()
+                            .text_xs()
+                            .text_color(p.text2)
+                            .truncate()
+                            .when(cid.is_some(), |d| d.cursor_pointer().hover(move |s| s.text_color(p.text)))
+                            .on_click(move |_, window, cx| {
+                                let Some(id) = cid.clone() else { return };
+                                cx.stop_propagation();
+                                if has_text_selection(window, cx) {
+                                    return;
+                                }
+                                navigate(Route::Channel(id), window, cx);
+                            })
+                            .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("crn-{}", v.id)), v.channel_name.clone())),
+                    )
+                })
+                .child(div().text_xs().text_color(p.text2).truncate().child(meta_line_with(v, s)))
+                .children(members_only_label(v, p)),
+        )
+        .child(more_button_with(SharedString::from(format!("crm-{}", v.id)), v, extra, cx))
+        .into_any_element()
+}
+
+// ───────────────────────── channel & playlist ─────────────────────────
+
+/// A channel's menu, the same on its cards as on its page: its link, YouTube,
+/// and blocking it everywhere, or taking that back.
+pub fn channel_menu_items(c: &ChannelItem) -> Vec<MenuItem> {
+    let (id, id2) = (c.id.clone(), c.id.clone());
+    let mut items = vec![
+        MenuItem::new("link", t("Copy channel link"), move |_, cx| {
+            copy_to_clipboard(format!("https://www.youtube.com/channel/{id}"), cx)
+        }),
+        MenuItem::new("globe", t("Open on YouTube"), move |_, _| {
+            crate::ui::open_web_detached(&format!(
+                "https://www.youtube.com/channel/{}",
+                crate::api::http::urlencode(&id2)
+            ));
+        }),
+    ];
+    let fav_cid = c.id.clone();
+    let fav_name = c.name.clone();
+    let fav_av = c.avatar.clone();
+    let is_fav = store::is_favorite_channel(&fav_cid);
+    items.push(
+        MenuItem::new(
+            "pin",
+            t(if is_fav { "Unpin from favorite channels" } else { "Pin to favorite channels" }),
+            move |_, cx| {
+                let pinned = store::toggle_favorite_channel(&fav_cid, &fav_name, fav_av.as_deref());
+                toast(
+                    cx,
+                    if pinned {
+                        tf!("Pinned {0} to favorite channels", fav_name)
+                    } else {
+                        tf!("Unpinned {0} from favorite channels", fav_name)
+                    },
+                );
+                crate::ui::app::notify_visible_pages_and_shell(cx);
+            },
+        )
+        .divider(true),
+    );
+    let (id, name) = (c.id.clone(), c.name.to_string());
+    if store::is_blocked_channel(&c.id, &store::settings_snapshot()) {
+        items.push(MenuItem::new("circle-check", t("Unblock channel"), move |_, cx| {
+            store::update_settings(|s| s.blocked_channels.retain(|(i, _)| *i != id));
+            crate::ui::app::notify_visible_pages(cx);
+        }));
+    } else {
+        items.push(MenuItem::new("ban", t("Block channel (hide everywhere)"), move |_, cx| {
+            store::update_settings(|s| {
+                if !s.blocked_channels.iter().any(|(i, _)| *i == id) {
+                    s.blocked_channels.push((id.clone(), name.clone()));
+                }
+            });
+            toast(cx, t("Channel blocked. Manage in Settings → Content filters"));
+            crate::ui::app::notify_visible_pages(cx);
+        }));
+    }
+    items
+}
+
+/// A right click on a channel card opens the same menu as its three-dots button.
+fn channel_right_click(c: &ChannelItem) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    let c = c.clone();
+    move |ev, window, cx| {
+        cx.stop_propagation();
+        let mut items = selected_text_item(window, cx);
+        let has_sel = !items.is_empty();
+        let mut ch_items = channel_menu_items(&c);
+        if has_sel && let Some(first) = ch_items.first_mut() {
+            first.divider = true;
+        }
+        items.extend(ch_items);
+        open_menu(ev.position, items, window, cx);
+    }
+}
+
+pub fn channel_row(c: &ChannelItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
+    let s = store::settings_snapshot();
+    let p = pal(cx);
+    let id = c.id.clone();
+    let subscribed = store::is_subscribed(&c.id);
+    let c2 = c.clone();
+    let c3 = c.clone();
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("ch-{}", c.id)))
+            .flex()
+            .items_center()
+            .gap_4()
+            .w_full()
+            .cursor_pointer()
+            .group("card"),
+        p,
+    )
+    .on_mouse_down(MouseButton::Right, channel_right_click(c))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(Route::Channel(id.clone()), window, cx)
+    })
+    .child(div().w(thumb_w).flex_none().flex().justify_center().child(avatar(c.avatar.as_deref(), px(136.).min(thumb_w), &c.name, cx)))
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("chr-n-{}", c.id)), c.name.clone())))
+            .child(
+                div().text_xs().text_color(p.text_secondary).child(gpui_kit::base::SelectableText::new(
+                    SharedString::from(format!("chr-m-{}", c.id)),
+                    [c.handle.clone(), c.subscribers_text.clone().filter(|_| !s.hide_subscriber_counts), c.video_count_text.clone()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" • "),
+                )),
+            )
+            .when_some(c.description.clone(), |d, s| {
+                d.child(div().text_xs().text_color(p.text_secondary).text_ellipsis().line_clamp(2).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("chr-d-{}", c.id)), s)))
+            }),
+    )
+    .child(subscribe_button(SharedString::from(format!("chs-{}", c.id)), &c2, subscribed, cx))
+    .child(menu_button(SharedString::from(format!("chm-{}", c.id)), move || channel_menu_items(&c3), cx))
+    .into_any_element()
+}
+
+/// Mirrors a subscribe/unsubscribe to the signed-in YouTube account.
+pub fn sync_subscription(channel_id: String, on: bool, cx: &mut App) {
+    if !crate::api::auth::signed_in() || channel_id.is_empty() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let res = blocking(move || crate::api::auth::subscribe(&channel_id, on)).await;
+        if res.is_err() {
+            cx.update(|cx| toast(cx, t("Couldn't update the subscription on your YouTube account")));
+        }
+    })
+    .detach();
+}
+
+/// The channel subscribed to last and when, so its bell rings once (youtube.com).
+static JUST_SUBSCRIBED: Mutex<Option<(String, u64, std::time::Instant)>> = Mutex::new(None);
+
+/// The bell animation's serial while the channel was subscribed to a moment ago.
+fn bell_ring(channel_id: &str) -> Option<u64> {
+    JUST_SUBSCRIBED
+        .lock()
+        .as_ref()
+        .filter(|(id, _, at)| id == channel_id && at.elapsed() < std::time::Duration::from_millis(1500))
+        .map(|(_, serial, _)| *serial)
+}
+
+pub(crate) fn set_subscribed(c: &ChannelItem, on: bool, cx: &mut App) {
+    if on {
+        store::subscribe(&c.id, &c.name, c.avatar.as_deref());
+        let mut last = JUST_SUBSCRIBED.lock();
+        let serial = last.as_ref().map_or(0, |(_, serial, _)| serial + 1);
+        *last = Some((c.id.clone(), serial, std::time::Instant::now()));
+        drop(last);
+        toast(cx, tf!("Subscribed to {0}", c.name));
+    } else {
+        store::unsubscribe(&c.id);
+        toast(cx, tf!("Unsubscribed from {0}", c.name));
+    }
+    sync_subscription(c.id.clone(), on, cx);
+    crate::ui::app::notify_visible_pages_and_shell(cx);
+}
+
+/// youtube.com's Subscribe button: black "Subscribe", grey "Subscribed" with a
+/// bell (it rings once on subscribing) and a menu to unsubscribe from, so one
+/// stray click doesn't drop the channel.
+pub fn subscribe_button(id: SharedString, c: &ChannelItem, subscribed: bool, cx: &App) -> AnyElement {
+    let p = pal(cx);
+    let c = c.clone();
+    let subscribed = !crate::incognito::active() && subscribed;
+    let bell = icon("bell").size_4().text_color(p.text);
+    let bell = match bell_ring(&c.id).filter(|_| subscribed) {
+        Some(serial) => bell
+            .with_animation(("bell-ring", serial), Animation::new(std::time::Duration::from_millis(900)), |bell, t| {
+                // a swing that dies down
+                let swing = (t * std::f32::consts::TAU * 3.0).sin() * (1.0 - t) * 0.45;
+                bell.with_transformation(Transformation::rotate(radians(swing)))
+            })
+            .into_any_element(),
+        None => bell.into_any_element(),
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .h_9()
+        .px_4()
+        .rounded_full()
+        .cursor_pointer()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .when(subscribed, move |d| {
+            d.bg(p.chip)
+                .text_color(p.text)
+                .pr_3()
+                .hover(move |s| s.bg(p.hover))
+                .active(move |s| s.bg(p.pressed()))
+                .child(bell)
+                .child(t("Subscribed"))
+                .child(icon("chevron-down").size_4().text_color(p.text))
+        })
+        .when(!subscribed, |d| {
+            d.bg(p.chip_active_bg)
+                .text_color(p.chip_active_fg)
+                .hover(|s| s.opacity(0.85))
+                .active(|s| s.opacity(0.7))
+                .child(t("Subscribe"))
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |ev, window, cx| {
+            cx.stop_propagation();
+            if crate::incognito::active() {
+                toast(cx, t("Turn off Incognito to subscribe to channels"));
+                return;
+            }
+            if store::is_subscribed(&c.id) {
+                let c = c.clone();
+                open_menu(
+                    ev.position(),
+                    vec![MenuItem::new("user-minus", t("Unsubscribe"), move |_, cx| set_subscribed(&c, false, cx))],
+                    window,
+                    cx,
+                );
+            } else {
+                set_subscribed(&c, true, cx);
+            }
+        })
+        .into_any_element()
+}
+
+fn channel_card_with_settings(c: &ChannelItem, width: Pixels, s: &store::Settings, cx: &mut App) -> AnyElement {
+    let p = pal(cx);
+    let id = c.id.clone();
+    let subscribed = store::is_subscribed(&c.id);
+    let c2 = c.clone();
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("cc-{}", c.id)))
+            .relative()
+            .group("card")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .w(width)
+            .py_4()
+            .cursor_pointer(),
+        p,
+    )
+    .on_mouse_down(MouseButton::Right, channel_right_click(c))
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(Route::Channel(id.clone()), window, cx)
+    })
+    .child(avatar(c.avatar.as_deref(), px(104.), &c.name, cx))
+    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).text_center().text_ellipsis().line_clamp(1).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("ccn-{}", c.id)), c.name.clone())))
+    .when_some(c.subscribers_text.clone().filter(|_| !s.hide_subscriber_counts), |d, sub| d.child(div().text_xs().text_color(p.text_secondary).child(sub)))
+    .child(subscribe_button(SharedString::from(format!("ccs-{}", c.id)), c, subscribed, cx))
+    // the menu button sits in the corner while the pointer is over the card
+    .child(
+        div()
+            .absolute()
+            .top_2()
+            .right_2()
+            .child(menu_button(SharedString::from(format!("ccm-{}", c.id)), move || channel_menu_items(&c2), cx)),
+    )
+    .into_any_element()
+}
+
+pub fn playlist_card(pl: &PlaylistItem, width: Pixels, cx: &mut App) -> AnyElement {
+    let p = pal(cx);
+    let id = pl.id.clone();
+    let thumb_w = (width - px(CARD_CHROME_PX)).max(px(64.));
+    let h = thumb_w * (9. / 16.);
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("pc-{}", pl.id)))
+            .flex()
+            .flex_col()
+            .w(width)
+            .gap_2p5()
+            .cursor_pointer(),
+        p,
+    )
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(Route::Playlist(id.clone()), window, cx)
+    })
+    .child(playlist_thumb(pl.thumbnail.clone(), pl.video_count_text.clone(), thumb_w, h, cx))
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(rems(0.9375))
+                    .line_height(rems(1.3))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_primary)
+                    .text_ellipsis().line_clamp(2)
+                    .child(gpui_kit::base::SelectableText::new(SharedString::from(format!("pct-{}", pl.id)), pl.title.clone())),
+            )
+            .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_size(rems(0.8125)).text_color(p.text_secondary).truncate().child(c)))
+            .child(div().text_size(rems(0.8125)).text_color(p.text_secondary).child(t("View full playlist"))),
+    )
+    .into_any_element()
+}
+
+pub fn playlist_thumb(thumb: Option<String>, count: Option<String>, w: Pixels, h: Pixels, cx: &App) -> Div {
+    let p = pal(cx);
+    let scale = thumbnail_corner_scale();
+    let radius = rems(0.75 * scale);
+    div()
+        .relative()
+        .w(w)
+        .h(h)
+        .pt_2()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(12.))
+                .right(px(12.))
+                .h_4()
+                .rounded_t(rems(0.5 * scale))
+                .bg(p.hover),
+        )
+        .child(
+            div()
+                .relative()
+                .size_full()
+                .rounded(radius)
+                .overflow_hidden()
+                .bg(p.surface)
+                .when_some(thumb, |d, t| d.child(img(SharedString::from(t)).size_full().rounded(radius).object_fit(ObjectFit::Cover)))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_1()
+                        .right_1()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .rounded_sm()
+                        .bg(hsla(0., 0., 0., 0.8))
+                        .text_xs()
+                        .text_color(white())
+                        .child(icon("list-video").size_3().text_color(white()))
+                        .child(count.unwrap_or_default()),
+                ),
+        )
+}
+
+pub fn playlist_row(pl: &PlaylistItem, thumb_w: Pixels, cx: &mut App) -> AnyElement {
+    let p = pal(cx);
+    let id = pl.id.clone();
+    apply_card_surface(
+        div()
+            .id(SharedString::from(format!("pr-{}", pl.id)))
+            .flex()
+            .gap_4()
+            .w_full()
+            .cursor_pointer(),
+        p,
+    )
+    .on_click(move |_, window, cx| {
+        if has_text_selection(window, cx) {
+            return;
+        }
+        navigate(Route::Playlist(id.clone()), window, cx)
+    })
+    .child(playlist_thumb(pl.thumbnail.clone(), pl.video_count_text.clone(), thumb_w, thumb_w * (9. / 16.), cx))
+    .child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_1()
+            .min_w_0()
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(p.text_primary).text_ellipsis().line_clamp(2).child(gpui_kit::base::SelectableText::new(SharedString::from(format!("prt-{}", pl.id)), pl.title.clone())))
+            .when_some(pl.channel_name.clone(), |d, c| d.child(div().text_xs().text_color(p.text_secondary).child(c)))
+            .child(div().text_xs().text_color(p.text_secondary).font_weight(FontWeight::MEDIUM).child(t("View full playlist"))),
+    )
+    .into_any_element()
+}
+
+/// Renders any item in a grid.
+pub fn grid_item(item: &Item, width: Pixels, show_channel: bool, cx: &mut App) -> AnyElement {
+    let s = store::settings_snapshot();
+    match item {
+        Item::Video(v) => video_card_with_settings(v, width, show_channel, &s, cx),
+        Item::Channel(c) => channel_card_with_settings(c, width, &s, cx),
+        Item::Playlist(p) => playlist_card(p, width, cx),
+    }
+}
+
+/// Horizontal gap between cards in the active `UiStyle`.
+pub fn grid_gap(cx: &App) -> Pixels {
+    pal(cx).metrics.grid_gap
+}
+
+/// Grid layout: uses the active `UiStyle`'s horizontal and vertical gaps.
+pub fn grid(items: Vec<AnyElement>, _avail: Pixels, cx: &App) -> Div {
+    div().flex().flex_wrap().gap_x(grid_gap(cx)).gap_y(grid_row_gap(cx)).w_full().children(items)
+}
+
+pub fn grid_row_gap(cx: &App) -> Pixels {
+    let p = pal(cx);
+    let base = f32::from(p.metrics.grid_gap);
+    let mult = match store::settings_snapshot().density.as_str() {
+        "compact" => 0.75,
+        "comfortable" => 1.5,
+        _ => 1.0,
+    };
+    let extra = if p.metrics.card_always_surface { 0.0 } else { 4.0 };
+    px(((base + extra) * mult).round())
+}
+
+fn grid_columns_for(avail: f32, min_card: f32, cfg: usize, gap: f32, offset: i32) -> (usize, f32) {
+    let base = if cfg > 0 {
+        cfg as i32
+    } else {
+        (((avail + gap) / (min_card + gap)).floor() as i32).clamp(1, 6)
+    };
+    let cols = (base + offset).clamp(1, 7) as usize;
+    let card = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
+    (cols, (card.floor() - 1.0).max(1.0))
+}
+
+pub fn grid_columns(avail: Pixels, min_card: f32, cx: &App) -> (usize, Pixels) {
+    let cfg = store::settings_snapshot().grid_columns as usize;
+    let metrics = pal(cx).metrics;
+    let (cols, card) = grid_columns_for(avail.into(), min_card, cfg, metrics.grid_gap.into(), metrics.grid_col_offset);
+    (cols, px(card))
+}
+
+/// Estimated height of one virtualized row of video cards (including bottom row gap).
+pub fn video_row_height_estimate(card_width: Pixels, rem: Pixels, cx: &App) -> Pixels {
+    let thumb_w = (f32::from(card_width) - CARD_CHROME_PX).max(64.0);
+    px(thumb_w * (9.0 / 16.0) + CARD_CHROME_PX) + rem * 7.0 + grid_row_gap(cx)
+}
+
+/// Estimated height of one virtualized row of Shorts cards (including bottom row gap).
+pub fn shorts_row_height_estimate(card_width: Pixels, rem: Pixels, cx: &App) -> Pixels {
+    let thumb_w = (f32::from(card_width) - CARD_CHROME_PX).max(64.0);
+    px(thumb_w * (16.0 / 9.0) + CARD_CHROME_PX) + rem * 4.5 + grid_row_gap(cx)
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::grid_columns_for;
+
+    #[test]
+    fn style_column_offsets_apply_with_minimum_one_column() {
+        let (obs_cols, _) = grid_columns_for(1280.0, 300.0, 0, 14.0, 0);
+        let (cin_cols, cin_w) = grid_columns_for(1280.0, 300.0, 0, 20.0, -1);
+        let (til_cols, til_w) = grid_columns_for(1280.0, 300.0, 0, 8.0, 1);
+        assert_eq!(obs_cols, 4);
+        assert_eq!(cin_cols, 3);
+        assert_eq!(til_cols, 5);
+        assert!(cin_w > til_w);
+
+        let (narrow_cin, _) = grid_columns_for(320.0, 300.0, 0, 20.0, -1);
+        assert_eq!(narrow_cin, 1);
+    }
+}

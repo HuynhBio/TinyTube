@@ -1,0 +1,981 @@
+use crate::api::innertube::{self, EXPLORE};
+use crate::i18n::{t, tf};
+use crate::api::types::*;
+use crate::store;
+use crate::ui::cards::*;
+use crate::ui::widgets::*;
+use crate::ui::*;
+use std::sync::Arc;
+
+/// Marks continuations of the signed-in home feed (they need the TV client).
+const ACCOUNT: &str = "acct:";
+/// Continuation of the account's music picks.
+const MUSIC: &str = "music:";
+/// The chip of the "Music" explore page.
+const MUSIC_CHIP: usize = 1;
+/// Marks continuations of the home feed loaded with the browser sign-in.
+const WEB: &str = "web:";
+
+/// Videos at the top of the last home load. A refresh moves them down so it
+/// actually shows something new (YouTube returns much the same first page).
+static LAST_TOP: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+fn freshen(items: Vec<Item>) -> Vec<Item> {
+    use rand::seq::SliceRandom;
+    let last: std::collections::HashSet<String> = LAST_TOP.lock().iter().cloned().collect();
+    let id = |i: &Item| if let Item::Video(v) = i { Some(v.id.clone()) } else { None };
+    let (mut fresh, mut seen): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| id(i).map(|x| !last.contains(&x)).unwrap_or(true));
+    let mut rng = rand::rng();
+    // keep the feed's rough order but mix it within small windows
+    for chunk in fresh.chunks_mut(8) {
+        chunk.shuffle(&mut rng);
+    }
+    seen.shuffle(&mut rng);
+    fresh.append(&mut seen);
+    *LAST_TOP.lock() = fresh.iter().take(24).filter_map(id).collect();
+    fresh
+}
+
+/// Where the home feed comes from, so a cached feed is only shown for the same source.
+fn feed_source() -> &'static str {
+    if crate::api::web::connected() {
+        "web"
+    } else if crate::api::auth::signed_in() {
+        "account"
+    } else {
+        "local"
+    }
+}
+
+/// Bumped when the cached items change shape (a new field, a different reading of a
+/// tile), so a feed cached by an older version is not shown.
+const CACHE_VERSION: i64 = 2;
+
+fn home_snapshot_file() -> std::path::PathBuf {
+    store::data_dir().join("home_snapshot.json")
+}
+
+fn write_snapshot_atomic(path: &std::path::Path, json: &str) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("home_snapshot.json");
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("{name}.tmp.{}.{seq}", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, json.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn parse_cached_home(raw: &str, expected_source: Option<&str>) -> Option<Vec<Item>> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if v.get("version").and_then(serde_json::Value::as_i64) != Some(CACHE_VERSION) {
+        return None;
+    }
+    if let Some(expected) = expected_source
+        && v.get("source")?.as_str()? != expected
+    {
+        return None;
+    }
+    if crate::api::json::now() - v.get("at")?.as_i64()? > 3 * 24 * 3600 {
+        return None;
+    }
+    let items: Vec<Item> = serde_json::from_value(v.get("items")?.clone()).ok()?;
+    (!items.is_empty()).then_some(items)
+}
+
+fn load_home_snapshot_from(path: &std::path::Path, expected_source: Option<&str>) -> Option<Vec<Item>> {
+    if crate::incognito::active() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    parse_cached_home(&raw, expected_source)
+}
+
+fn save_home_snapshot_to(path: &std::path::Path, source: &str, items: &[Item]) -> Option<String> {
+    if crate::incognito::active() {
+        return None;
+    }
+    let v = serde_json::json!({
+        "version": CACHE_VERSION,
+        "source": source,
+        "at": crate::api::json::now(),
+        "items": items.iter().take(60).collect::<Vec<_>>(),
+    });
+    let json = serde_json::to_string(&v).ok()?;
+    let _ = write_snapshot_atomic(path, &json);
+    Some(json)
+}
+
+/// The home feed from the last session, shown at once when the app starts while
+/// the new one loads. Kept for three days. Reads `home_snapshot.json` directly so
+/// Frame 1 never waits on SQLite `store::init()`.
+fn cached_home() -> Option<Vec<Item>> {
+    if crate::incognito::active() {
+        return None;
+    }
+    // Before `store::init()` completes, avoid calling `feed_source()` because
+    // `web::connected()` and `auth::signed_in()` lazily touch SQLite secrets.
+    let expected = store::db_ready().then(feed_source);
+    if let Some(items) = load_home_snapshot_from(&home_snapshot_file(), expected) {
+        return Some(items);
+    }
+    if store::db_ready() {
+        let raw = store::kv_get("home_cache")?;
+        return parse_cached_home(&raw, expected);
+    }
+    None
+}
+
+fn remove_home_snapshot_at(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+pub(crate) fn clear_home_snapshot() {
+    let _ = remove_home_snapshot_at(&home_snapshot_file());
+    if store::db_ready() {
+        store::kv_set("home_cache", "");
+    }
+}
+
+fn save_home(items: &[Item]) {
+    let incog = crate::incognito::active();
+    if incog || items.is_empty() {
+        return;
+    }
+    let source = feed_source();
+    let snapshot: Vec<Item> = items.iter().take(60).cloned().collect();
+    let path = home_snapshot_file();
+    crate::ui::spawn_blocking(move || {
+        if incog || crate::incognito::active() {
+            return;
+        }
+        if let Some(json) = save_home_snapshot_to(&path, source, &snapshot)
+            && store::db_ready()
+        {
+            store::kv_set("home_cache", &json);
+        }
+    });
+}
+
+/// The "Recently uploaded" chip (after All and the Explore categories).
+const RECENT: usize = usize::MAX;
+/// How far back "Recently uploaded" reaches.
+const RECENT_DAYS: i64 = 14;
+
+/// Videos from the Home feed and the subscriptions uploaded in the last two
+/// weeks, newest first, like youtube.com's "Recently uploaded" chip.
+fn recently_uploaded() -> anyhow::Result<Vec<Item>> {
+    let mut videos: Vec<VideoItem> = Vec::new();
+    let mut add = |p: anyhow::Result<Page>| {
+        if let Ok(p) = p {
+            videos.extend(p.items.into_iter().filter_map(|i| if let Item::Video(v) = i { Some(v) } else { None }));
+        }
+    };
+    // the personal Home feed, two pages of it, from whichever sign-in there is
+    if crate::api::web::connected() {
+        let first = crate::api::web::home();
+        let next = first.as_ref().ok().and_then(|p| p.continuation.clone());
+        add(first);
+        if let Some(t) = next {
+            add(crate::api::web::browse_continue(&t));
+        }
+    } else if crate::api::auth::signed_in() {
+        let first = crate::api::auth::home();
+        let next = first.as_ref().ok().and_then(|p| p.continuation.clone());
+        add(first);
+        if let Some(t) = next {
+            add(crate::api::auth::browse_continue(&t));
+        }
+    } else if crate::recommend::available() {
+        add(Ok(Page { items: crate::recommend::for_you(), continuation: None }));
+    }
+    // new uploads from the subscriptions
+    if crate::api::auth::signed_in() {
+        add(crate::api::auth::subscriptions_feed());
+    }
+    if !crate::incognito::active() && !store::subscriptions().is_empty() {
+        let (feed, _) = crate::feed::cached_feed(None);
+        videos.extend(feed.into_iter().take(150));
+    }
+    let since = crate::api::json::now() - RECENT_DAYS * 86400;
+    let mut seen = std::collections::HashSet::new();
+    let mut recent: Vec<(i64, VideoItem)> = videos
+        .into_iter()
+        .filter(|v| !v.is_short && !v.is_upcoming && !v.is_live)
+        .filter_map(|v| {
+            let ts = v.published_ts.or_else(|| v.published_text.as_deref().and_then(crate::api::json::parse_relative_time))?;
+            (ts >= since && seen.insert(v.id.clone())).then_some((ts, v))
+        })
+        .collect();
+    if recent.is_empty() {
+        anyhow::bail!("{}", tf!("No videos from the last {0} days in your feed yet. Sign in or subscribe to some channels to fill this up.", RECENT_DAYS));
+    }
+    recent.sort_by_key(|a| std::cmp::Reverse(a.0));
+    Ok(recent
+        .into_iter()
+        .take(120)
+        .map(|(ts, mut v)| {
+            // a saved feed keeps the "2 days ago" it was fetched with; say it from
+            // the upload time instead, so the dates match the order
+            v.published_text = Some(crate::api::json::relative_from_ts(ts).into());
+            Item::Video(v)
+        })
+        .collect())
+}
+
+/// Deduplication key for Home feed items across initial loads and continuation pages.
+fn item_dedup_key(item: &Item) -> Option<(u8, String)> {
+    match item {
+        Item::Video(v) if !v.id.is_empty() => Some((0, v.id.clone())),
+        Item::Channel(c) if !c.id.is_empty() => Some((1, c.id.clone())),
+        Item::Playlist(p) if !p.id.is_empty() => Some((2, p.id.clone())),
+        _ => None,
+    }
+}
+
+fn dedup_items(items: Vec<Item>) -> Vec<Item> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if let Some(key) = item_dedup_key(&item) {
+            if seen.insert(key) {
+                out.push(item);
+            }
+        } else {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn extend_unique_items(target: &mut Vec<Item>, incoming: Vec<Item>) -> usize {
+    let mut seen: std::collections::HashSet<(u8, String)> = target.iter().filter_map(item_dedup_key).collect();
+    let before = target.len();
+    for item in incoming {
+        if let Some(key) = item_dedup_key(&item) {
+            if seen.insert(key) {
+                target.push(item);
+            }
+        } else {
+            target.push(item);
+        }
+    }
+    target.len() - before
+}
+
+/// Only the first home load of a session starts from the cache.
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub struct HomePage {
+    chip: usize,
+    items: Load<Arc<Vec<Item>>>,
+    continuation: Option<String>,
+    loading_more: bool,
+    scroll: ListState,
+    chip_scroll: ScrollHandle,
+    rows: Arc<Vec<FeedRow>>,
+    row_size: (Pixels, Pixels, Pixels),
+    serial: u64,
+    feed_hidden: bool,
+    /// redraws the music mode button when the mode changes elsewhere
+    _music: Subscription,
+    /// refreshes Home when internet connection drops or returns
+    _net: Subscription,
+}
+
+#[derive(PartialEq)]
+enum FeedRow {
+    Cards { indices: Vec<usize>, gap: Pixels },
+    Shorts { indices: Vec<usize>, gap: Pixels },
+    Loading { gap: Pixels },
+}
+
+fn feed_rows(items: &[Item], settings: &store::Settings, columns: usize, width: Pixels, rem: Pixels, cx: &App) -> Vec<FeedRow> {
+    let col_gap = grid_gap(cx);
+    let shorts_count = ((f32::from(width + col_gap) / f32::from(px(200.) + col_gap)).ceil() as usize).clamp(1, 8);
+    let row_gap = grid_row_gap(cx);
+    let section_gap = rem * 2.0;
+    let mut cards = Vec::new();
+    let mut shorts = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if let Item::Video(video) = item {
+            if store::is_filtered(video, settings) || (settings.hide_watched_in_feed && is_watched(&video.id, cx)) {
+                continue;
+            }
+            if video.is_short {
+                if !settings.hide_shorts && shorts.len() < shorts_count {
+                    shorts.push(index);
+                }
+                continue;
+            }
+        }
+        // a blocked channel's card leaves the feed like its videos do (#267)
+        if matches!(item, Item::Channel(c) if store::is_blocked_channel(&c.id, settings)) {
+            continue;
+        }
+        cards.push(index);
+    }
+
+    // about 12 cards before the Shorts shelf, in whole rows: 12 leaves a ragged
+    // third row at 5 or 7 columns (#480)
+    let columns = columns.max(1);
+    let split = cards.len().min(12usize.div_ceil(columns) * columns);
+    let (first, rest) = cards.split_at(split);
+    let mut rows = Vec::new();
+    for (index, row) in first.chunks(columns).enumerate() {
+        let gap = if index + 1 < first.len().div_ceil(columns) {
+            row_gap
+        } else if !shorts.is_empty() || !rest.is_empty() {
+            section_gap
+        } else {
+            px(0.)
+        };
+        rows.push(FeedRow::Cards { indices: row.to_vec(), gap });
+    }
+    if !shorts.is_empty() {
+        rows.push(FeedRow::Shorts { indices: shorts, gap: if rest.is_empty() { px(0.) } else { section_gap } });
+    }
+    for (index, row) in rest.chunks(columns).enumerate() {
+        let gap = if index + 1 < rest.len().div_ceil(columns) { row_gap } else { px(0.) };
+        rows.push(FeedRow::Cards { indices: row.to_vec(), gap });
+    }
+    rows
+}
+
+fn render_feed_row(row: &FeedRow, items: &[Item], card_width: Pixels, cx: &mut App) -> AnyElement {
+    match row {
+        FeedRow::Cards { indices, gap } => grid(
+            indices.iter().map(|&index| grid_item(&items[index], card_width, true, cx)).collect(),
+            card_width,
+            cx,
+        ).flex_nowrap().pb(*gap).into_any_element(),
+        FeedRow::Shorts { indices, gap } => {
+            let p = pal(cx);
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .gap_4()
+                .pb(*gap)
+                .child(div().flex().items_center().gap_2().child(icon("zap").text_color(p.accent)).child(section_title("Shorts", cx)))
+                .child(div().flex().gap(grid_gap(cx)).overflow_hidden().children(
+                    indices.iter().filter_map(|&index| items[index].as_video()).map(|video| shorts_card(video, px(200.), cx)),
+                ))
+                .into_any_element()
+        }
+        FeedRow::Loading { gap } => div().pb(*gap).child(spinner(cx)).into_any_element(),
+    }
+}
+
+impl HomePage {
+    pub fn new(chip: usize, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut s = Self {
+            chip,
+            items: Load::Loading,
+            continuation: None,
+            loading_more: false,
+            scroll: ListState::new(0, ListAlignment::Top, px(0.)),
+            chip_scroll: ScrollHandle::new(),
+            rows: Arc::default(),
+            row_size: (px(0.), px(0.), px(0.)),
+            serial: 0,
+            feed_hidden: false,
+            _music: cx.observe_global::<crate::ui::music::MusicMode>(|this, cx| {
+                if this.chip == MUSIC_CHIP {
+                    cx.notify();
+                }
+            }),
+            _net: cx.observe_global::<crate::offline::NetworkStatus>(|this, cx| {
+                if !crate::offline::is_network_offline()
+                    && (matches!(this.items, Load::Error(_)) || this.items.ready().is_some_and(|v| v.is_empty()))
+                {
+                    this.load(cx);
+                } else {
+                    cx.notify();
+                }
+            }),
+        };
+        s.load(cx);
+        s
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.items = Load::Loading;
+        self.continuation = None;
+        self.loading_more = false;
+        self.scroll.reset(0);
+        self.rows = Arc::default();
+        self.serial += 1;
+        let serial = self.serial;
+        let chip = self.chip;
+        self.feed_hidden = chip == 0 && store::settings_snapshot().hide_home_feed;
+        if self.feed_hidden {
+            cx.notify();
+            return;
+        }
+        // Capture Incognito state at request time so switching back to a normal
+        // tab mid-flight can never let an Incognito fetch write home_snapshot.json.
+        let incog = crate::incognito::active();
+        // at startup, show the last feed right away from home_snapshot.json without waiting for SQLite
+        let want_cache = chip == 0 && !incog && !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst);
+        let mut from_cache = false;
+        if want_cache && let Some(items) = cached_home() {
+            self.items = Load::Ready(Arc::new(dedup_items(items)));
+            from_cache = true;
+        }
+        let shown_at = std::time::Instant::now();
+        cx.spawn(async move |this, cx| {
+            let res = blocking(move || crate::incognito::with_scope(incog, move || -> anyhow::Result<(Vec<Item>, Option<String>)> {
+                if chip == 0 && crate::api::web::connected() {
+                    // the account's home feed exactly as youtube.com builds it
+                    for _ in 0..2 {
+                        match crate::api::web::home() {
+                            Ok(p) if !p.items.is_empty() => return Ok((freshen(p.items), p.continuation.map(|c| format!("{WEB}{c}")))),
+                            _ => std::thread::sleep(std::time::Duration::from_millis(400)),
+                        }
+                    }
+                }
+                if chip == 0 && crate::api::auth::signed_in() {
+                    // YouTube's own recommendations for the account (a failed request is
+                    // retried once before falling back, so the feed stays personal)
+                    let home = crate::api::auth::home().ok().filter(|p| !p.items.is_empty()).or_else(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                        crate::api::auth::home().ok()
+                    });
+                    if let Some(p) = home
+                        && !p.items.is_empty() {
+                            // shown as soon as the first page is in; the next page loads
+                            // when scrolling, instead of making the start wait for it
+                            return Ok((freshen(p.items), p.continuation.map(|c| format!("{ACCOUNT}{c}"))));
+                        }
+                }
+                if chip == 0 && crate::recommend::available() {
+                    // no account: videos related to what was watched and searched here,
+                    // with new uploads from local subscriptions mixed in
+                    let mut picks = crate::recommend::for_you();
+                    if !picks.is_empty() {
+                        if !store::subscriptions().is_empty() {
+                            let (feed, _) = crate::feed::cached_feed(None);
+                            let mut subs = feed.into_iter().take(30).map(Item::Video);
+                            let mut out = Vec::new();
+                            for (i, it) in picks.drain(..).enumerate() {
+                                out.push(it);
+                                if i % 3 == 2 {
+                                    out.extend(subs.next());
+                                }
+                            }
+                            picks = out;
+                        }
+                        return Ok((freshen(picks), None));
+                    }
+                }
+                if chip == RECENT {
+                    return Ok((recently_uploaded()?, None));
+                }
+                if chip == 0 {
+                    if !crate::incognito::active() {
+                        let subs = store::subscriptions();
+                        if !subs.is_empty() {
+                            let (mut feed, oldest) = crate::feed::cached_feed(None);
+                            let stale = oldest.map(|o| crate::api::json::now() - o > 3600).unwrap_or(true);
+                            if feed.is_empty() || stale {
+                                feed = crate::feed::refresh(None, |_, _| {}).0;
+                            }
+                            // only the subscriptions: popular videos from unrelated channels mixed
+                            // in here read as random videos in the feed
+                            let items: Vec<Item> = feed.into_iter().take(80).map(Item::Video).collect();
+                            // newest first, but one channel that uploads a lot doesn't fill the screen (#309)
+                            return Ok((freshen(crate::recommend::spread_by_channel(items)), None));
+                        }
+                    }
+                    // no subscriptions: popular from several categories, interleaved
+                    let lists: Vec<Vec<Item>> = std::thread::scope(|s| {
+                        let hs: Vec<_> = EXPLORE
+                            .iter()
+                            .take(4)
+                            .map(|(_, id)| s.spawn(move || innertube::explore(id).map(|p| p.items).unwrap_or_default()))
+                            .collect();
+                        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                    });
+                    let mut out = Vec::new();
+                    let mut iters: Vec<_> = lists.into_iter().map(|l| l.into_iter().filter(|i| matches!(i, Item::Video(_)))).collect();
+                    let mut seen = std::collections::HashSet::new();
+                    loop {
+                        let mut any = false;
+                        for it in iters.iter_mut() {
+                            if let Some(x) = it.next() {
+                                any = true;
+                                if let Item::Video(v) = &x
+                                    && seen.insert(v.id.clone()) {
+                                        out.push(x);
+                                    }
+                            }
+                        }
+                        if !any {
+                            break;
+                        }
+                    }
+                    Ok((freshen(out), None))
+                } else {
+                    if chip == MUSIC_CHIP && crate::api::auth::signed_in() {
+                        // the account's own music picks, each opening as a mix
+                        if let Ok(p) = crate::api::auth::music()
+                            && !p.items.is_empty() {
+                                return Ok((p.items, p.continuation.map(|c| format!("{MUSIC}{c}"))));
+                            }
+                    }
+                    let p = innertube::explore(EXPLORE[chip - 1].1)?;
+                    Ok((p.items, p.continuation))
+                }
+            }))
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.serial != serial {
+                    return;
+                }
+                crate::perf::mark("home feed fetched");
+                match res {
+                    Ok((items, cont)) => {
+                        let items = dedup_items(items);
+                        if chip == 0 && !items.is_empty() && !incog && !crate::incognito::active() {
+                            save_home(&items);
+                        }
+                        // the cached feed stays if the user is already scrolling through it,
+                        // or has been looking at it for a while: a slow fetch must not swap the
+                        // videos under the pointer (the new feed is saved for the next start)
+                        let scrolled = this.scroll.scroll_px_offset_for_scrollbar().y < px(-40.);
+                        let settled = shown_at.elapsed() > std::time::Duration::from_secs(8);
+                        if !(from_cache && (scrolled || settled)) {
+                            this.items = Load::Ready(Arc::new(items));
+                            this.continuation = cont;
+                        }
+                    }
+                    Err(_) if from_cache => {}
+                    Err(e) => this.items = Load::Error(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        let Some(tok) = self.continuation.clone() else {
+            self.loading_more = false;
+            return;
+        };
+        let serial = self.serial;
+        let prev_tok = tok.clone();
+        cx.spawn(async move |this, cx| {
+            let res = blocking(move || {
+                if let Some(t) = tok.strip_prefix(WEB) {
+                    return crate::api::web::browse_continue(t).map(|mut p| {
+                        p.continuation = p.continuation.map(|c| format!("{WEB}{c}"));
+                        p
+                    });
+                }
+                if let Some(t) = tok.strip_prefix(MUSIC) {
+                    return crate::api::auth::music_continue(t).map(|mut p| {
+                        p.continuation = p.continuation.map(|c| format!("{MUSIC}{c}"));
+                        p
+                    });
+                }
+                match tok.strip_prefix(ACCOUNT) {
+                    Some(t) => crate::api::auth::browse_continue(t).map(|mut p| {
+                        p.continuation = p.continuation.map(|c| format!("{ACCOUNT}{c}"));
+                        p
+                    }),
+                    None => innertube::browse_continue(&tok),
+                }
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.serial != serial {
+                    return;
+                }
+                this.loading_more = false;
+                if let Ok(p) = res {
+                    let added = if let Some(items) = this.items.ready_mut() {
+                        extend_unique_items(Arc::make_mut(items), p.items)
+                    } else {
+                        0
+                    };
+                    this.continuation = if added == 0 && p.continuation.as_deref() == Some(prev_tok.as_str()) {
+                        None
+                    } else {
+                        p.continuation
+                    };
+                } else {
+                    this.continuation = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sync_rows(&mut self, rows: Vec<FeedRow>, card_width: Pixels, rem: Pixels, window: &Window, cx: &Context<Self>) -> bool {
+        let row_gap = grid_row_gap(cx);
+        let geometry_changed = self.row_size != (card_width, rem, row_gap);
+        if !geometry_changed && self.rows.as_ref() == &rows {
+            return false;
+        }
+
+        let old_count = self.scroll.item_count();
+        let new_count = rows.len();
+        let shared = old_count.min(new_count);
+        if new_count != old_count {
+            self.scroll.splice(shared..old_count, new_count - shared);
+        }
+        if geometry_changed {
+            self.scroll.remeasure();
+        } else if let Some(first_changed) = self.rows.iter().zip(&rows).position(|(old, new)| old != new) {
+            self.scroll.remeasure_items(first_changed..shared);
+        }
+        self.rows = Arc::new(rows);
+        self.row_size = (card_width, rem, row_gap);
+
+        // Width changes clear the list's estimates during layout. Seed any still
+        // unmeasured rows after that layout so the scrollbar can reach the end.
+        let state = self.scroll.clone();
+        let entity = cx.entity_id();
+        let estimate = video_row_height_estimate(card_width, rem, cx);
+        window.on_next_frame(move |_, cx| {
+            state.with_uniform_item_height(estimate);
+            cx.notify(entity);
+        });
+        true
+    }
+}
+
+impl Render for HomePage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let s = store::settings_snapshot();
+        if self.feed_hidden != (self.chip == 0 && s.hide_home_feed) {
+            self.load(cx);
+        }
+        let rem = window.rem_size();
+        let width = content_width(cx);
+        let (columns, card_width) = grid_columns(width, 300.0, cx);
+        if crate::offline::is_network_offline() {
+            let warn_color: Hsla = rgb(0xef4444).into();
+            let off_items: Arc<Vec<Item>> = Arc::new(
+                crate::offline::ready_videos(cx)
+                    .into_iter()
+                    .map(|(v, _)| Item::Video(v))
+                    .collect(),
+            );
+            let banner = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .mx_6()
+                .mt_3()
+                .mb_2()
+                .px_4()
+                .py_2p5()
+                .rounded_xl()
+                .bg(warn_color.opacity(0.12))
+                .border_1()
+                .border_color(warn_color.opacity(0.35))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2p5()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child(icon("circle-alert").size_5().text_color(warn_color))
+                        .child(t(if off_items.is_empty() {
+                            "No internet connection"
+                        } else {
+                            "No internet connection — showing offline videos"
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(pill("home-off-retry", Some("refresh-cw"), "Try again", cx).on_click(cx.listener(|this, _, _, cx| {
+                            crate::offline::recheck_network();
+                            this.load(cx);
+                        }))),
+                );
+            let body: AnyElement = if off_items.is_empty() {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .px_6()
+                    .pt_2()
+                    .pb_24()
+                    .child(empty_state("circle-alert", "No internet connection", t("No offline videos yet"), cx))
+                    .into_any_element()
+            } else {
+                let mut rows = feed_rows(&off_items, &s, columns, width, rem, cx);
+                if let Some(FeedRow::Cards { gap, .. } | FeedRow::Shorts { gap, .. }) = rows.last_mut() {
+                    *gap += rem * 6.0;
+                }
+                self.sync_rows(rows, card_width, rem, window, cx);
+                let rows = self.rows.clone();
+                list(self.scroll.clone(), move |index, _, cx| render_feed_row(&rows[index], &off_items, card_width, cx))
+                    .absolute()
+                    .inset_0()
+                    .px_6()
+                    .pt_2()
+                    .into_any_element()
+            };
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(banner)
+                .child(scroll_viewport("home-scroll", &self.scroll, body, window, cx));
+        }
+        let db_ready = store::db_ready();
+        let mut chips: Vec<AnyElement> = vec![
+            chip(
+                "chip-all",
+                if !crate::incognito::active()
+                    && db_ready
+                    && (crate::api::auth::signed_in() || crate::api::web::connected() || !store::subscriptions().is_empty())
+                {
+                    t("All")
+                } else if db_ready && crate::recommend::available() {
+                    t("For you")
+                } else {
+                    t("Popular")
+                },
+                self.chip == 0,
+                cx,
+            )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.chip = 0;
+                    this.load(cx);
+                }))
+                .into_any_element(),
+        ];
+        if !crate::incognito::active() {
+            chips.push(
+                chip("chip-recent", t("Recently uploaded"), self.chip == RECENT, cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.chip = RECENT;
+                        this.load(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if !s.hide_explore {
+            for (i, (name, _)) in EXPLORE.iter().enumerate() {
+                chips.push(
+                    chip(SharedString::from(format!("chip-{i}")), t(name), self.chip == i + 1, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.chip = i + 1;
+                            this.load(cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        if self.chip == MUSIC_CHIP {
+            let on = crate::ui::music::on(cx);
+            chips.push(div().flex_1().into_any_element());
+            chips.push(
+                chip("chip-music-mode", t(if on { "Leave music mode" } else { "Music mode" }), on, cx)
+                    .on_click(move |_, _, cx| crate::ui::music::set(!on, cx))
+                    .into_any_element(),
+            );
+        }
+        let message = |content: AnyElement| {
+            div().absolute().inset_0().px_6().pt_2().pb_24().child(content).into_any_element()
+        };
+        let body: AnyElement = match &self.items {
+            _ if self.feed_hidden => div().into_any_element(),
+            Load::Loading => message(spinner(cx).into_any_element()),
+            Load::Error(e) => message(error_state(e, cx).into_any_element()),
+            Load::Ready(items) => {
+                let items = items.clone();
+                let mut rows = feed_rows(&items, &s, columns, width, rem, cx);
+                if rows.is_empty() && self.continuation.is_none() {
+                    message(empty_state("tv", "Nothing here yet", "", cx).into_any_element())
+                } else {
+                    if !items.is_empty() {
+                        static FIRST_PAINT: std::sync::Once = std::sync::Once::new();
+                        FIRST_PAINT.call_once(|| {
+                            crate::perf::mark("home_first_paint");
+                            crate::perf::mark_metric("home_first_paint_ms", crate::perf::elapsed_ms());
+                        });
+                    }
+                    if self.loading_more {
+                        rows.push(FeedRow::Loading { gap: rem * 6.0 });
+                    } else if let Some(FeedRow::Cards { gap, .. } | FeedRow::Shorts { gap, .. }) = rows.last_mut() {
+                        // Include the bottom margin in the last item's measured height
+                        // so jumping to the end also reveals the last card's metadata.
+                        *gap += rem * 6.0;
+                    }
+                    let changed = self.sync_rows(rows, card_width, rem, window, cx);
+                    if !changed && !self.loading_more && self.continuation.is_some() && near_bottom(&self.scroll, 900.0) {
+                        self.loading_more = true;
+                        cx.defer_in_entity(|page, cx| page.load_more(cx));
+                        cx.notify();
+                    }
+                    let rows = self.rows.clone();
+                    list(self.scroll.clone(), move |index, _, cx| render_feed_row(&rows[index], &items, card_width, cx))
+                        .absolute().inset_0().px_6().pt_2().into_any_element()
+                }
+            }
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                chip_row("home-chips", &self.chip_scroll, chips, cx.entity_id(), cx)
+                    .py_3()
+                    .when(!p.is_transparent(), |d| d.bg(p.bg)),
+            )
+            .child(scroll_viewport("home-scroll", &self.scroll, body, window, cx))
+    }
+}
+
+#[cfg(test)]
+mod dedup_tests {
+    use super::{dedup_items, extend_unique_items};
+    use crate::api::types::{ChannelItem, Item, VideoItem};
+
+    fn vid(id: &str) -> Item {
+        Item::Video(VideoItem { id: id.to_string(), ..Default::default() })
+    }
+
+    #[test]
+    fn dedup_and_extend_remove_duplicate_videos_across_pages() {
+        let mut items = dedup_items(vec![
+            vid("a"),
+            vid("b"),
+            vid("a"),
+            Item::Channel(ChannelItem { id: "UC1".into(), ..Default::default() }),
+            Item::Channel(ChannelItem { id: "UC1".into(), ..Default::default() }),
+        ]);
+        assert_eq!(items.len(), 3);
+        let added = extend_unique_items(&mut items, vec![vid("b"), vid("c"), vid("c"), vid("d")]);
+        assert_eq!(added, 2);
+        let ids: Vec<&str> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Video(v) => Some(v.id.as_str()),
+                Item::Channel(c) => Some(c.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, vec!["a", "b", "UC1", "c", "d"]);
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::{load_home_snapshot_from, remove_home_snapshot_at, save_home_snapshot_to};
+    use crate::api::types::{Item, VideoItem};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "streamtube-home-snapshot-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample_video(id: &str) -> Item {
+        Item::Video(VideoItem {
+            id: id.into(),
+            title: format!("Video {id}").into(),
+            ..Default::default()
+        })
+    }
+
+    #[::core::prelude::v1::test]
+    fn home_snapshot_round_trips_without_sqlite_and_checks_source() {
+        let tmp = TempDir::new("roundtrip");
+        let path = tmp.0.join("home_snapshot.json");
+        let items = vec![sample_video("v1"), sample_video("v2")];
+
+        let saved = save_home_snapshot_to(&path, "local", &items);
+        assert!(saved.is_some());
+        assert!(path.is_file());
+
+        // Frame 1 before SQLite init skips source check when expected_source is None.
+        let loaded_any = load_home_snapshot_from(&path, None).unwrap();
+        assert_eq!(loaded_any.len(), 2);
+        assert_eq!(loaded_any[0].as_video().map(|v| v.id.as_str()), Some("v1"));
+
+        // Matching source succeeds; mismatched source is rejected.
+        assert!(load_home_snapshot_from(&path, Some("local")).is_some());
+        assert!(load_home_snapshot_from(&path, Some("account")).is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn home_snapshot_is_disabled_in_incognito() {
+        let tmp = TempDir::new("incognito");
+        let existing_path = tmp.0.join("existing.json");
+        let secret_path = tmp.0.join("secret.json");
+        assert!(save_home_snapshot_to(&existing_path, "local", &[sample_video("norm")]).is_some());
+        assert!(existing_path.is_file());
+
+        {
+            let _guard = crate::incognito::TestGuard::enable();
+            assert!(load_home_snapshot_from(&existing_path, None).is_none());
+            assert!(save_home_snapshot_to(&secret_path, "local", &[sample_video("incog")]).is_none());
+            assert!(!secret_path.exists());
+        }
+
+        // Normal mode still reads the pre-existing snapshot and never saw a secret write.
+        assert!(load_home_snapshot_from(&existing_path, Some("local")).is_some());
+        assert!(!secret_path.exists());
+    }
+
+    #[::core::prelude::v1::test]
+    fn remove_home_snapshot_deletes_existing_and_ignores_missing() {
+        let tmp = TempDir::new("clear");
+        let path = tmp.0.join("home_snapshot.json");
+        assert!(remove_home_snapshot_at(&path).is_ok());
+
+        assert!(save_home_snapshot_to(&path, "local", &[sample_video("v1")]).is_some());
+        assert!(path.is_file());
+        assert!(remove_home_snapshot_at(&path).is_ok());
+        assert!(!path.exists());
+        assert!(remove_home_snapshot_at(&path).is_ok());
+    }
+}

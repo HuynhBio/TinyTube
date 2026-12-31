@@ -1,0 +1,16 @@
+# Link the C runtime statically on Windows, so the app starts on PCs that don't
+# have the Visual C++ Redistributable installed (VCRUNTIME140.dll)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-Wl,--gc-sections"]
+
+[env]
+# Trim unused SQLite APIs and virtual-table extensions (keep JSON1 and LOAD_EXTENSION).
+LIBSQLITE3_FLAGS = "-DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_SHARED_CACHE -USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_STAT4 -USQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_OMIT_TCL_VARIABLE -DSQLITE_OMIT_EXPLAIN"
+# Size-optimize bundled C dependencies (SQLite, QuickJS, mimalloc), enable per-symbol GC, and omit C unwind tables on Windows GNU.
+CFLAGS_x86_64_pc_windows_gnu = "-Os -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables"
