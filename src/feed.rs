@@ -242,6 +242,16 @@ pub fn bump_status_generation() {
     STATUS_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Clears all in-memory subscription feed, live status, and dead-channel caches
+/// (called on sign-out so no previous account's channel state remains in RAM).
+pub fn clear_all_caches() {
+    live_state().write().clear();
+    dead_channels().write().clear();
+    observed_feed().write().clear();
+    LAST_STATUS_REFRESH.store(0, Ordering::Relaxed);
+    bump_status_generation();
+}
+
 type ObservedFeedMap = HashMap<String, (Vec<VideoItem>, i64)>;
 
 fn observed_feed() -> &'static RwLock<ObservedFeedMap> {

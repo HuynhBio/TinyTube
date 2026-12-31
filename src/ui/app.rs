@@ -1531,7 +1531,15 @@ pub fn open_sign_in(_window: &mut Window, cx: &mut App) {
 
 pub fn sign_out(cx: &mut App) {
     crate::api::auth::sign_out();
+    crate::api::web::disconnect();
+    crate::api::web::sweep_cookie_files();
+    crate::store::clear_account_data();
+    crate::feed::clear_all_caches();
     crate::ui::pages::home::clear_home_snapshot();
+    crate::ui::thumb_disk_cache::clear();
+    crate::player::proxy::clear_all_for_incognito();
+    #[cfg(target_os = "linux")]
+    crate::mpris::clear_art_cache();
     super::history::refresh_current(cx, false);
     toast(cx, t("Signed out"));
     if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
@@ -1540,6 +1548,7 @@ pub fn sign_out(cx: &mut App) {
             cx.notify();
         });
     }
+    cx.refresh_windows();
 }
 
 pub fn set_incognito(on: bool, cx: &mut App) {

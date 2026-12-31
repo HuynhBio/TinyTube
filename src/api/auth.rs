@@ -130,6 +130,7 @@ pub fn sign_out() {
     let mut saved = saved().lock();
     saved.clear();
     persist_saved(&saved);
+    avatar_cache().lock().clear();
     crate::api::streams::clear_cache();
 }
 

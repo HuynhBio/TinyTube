@@ -1086,6 +1086,51 @@ pub fn kv_set(key: &str, v: &str) {
     let _ = save_setting_json(key, &v);
 }
 
+fn clear_account_tables(conn: &Connection) {
+    let _ = conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         DELETE FROM subscriptions;
+         DELETE FROM profile_channels;
+         DELETE FROM profiles;
+         DELETE FROM history;
+         DELETE FROM history_sync;
+         DELETE FROM playlist_items;
+         DELETE FROM playlists WHERE protected = 0;
+         UPDATE playlists SET yt_id = NULL WHERE protected = 1;
+         DELETE FROM saved_playlists;
+         DELETE FROM search_history;
+         DELETE FROM feed_cache;
+         DELETE FROM channel_speed;
+         DELETE FROM kv WHERE key IN (
+             'account_subscriptions',
+             'channel_avatar_cache',
+             'subs_synced_at',
+             'home_cache',
+             'dead_channels',
+             'channel_seen_at',
+             'last_session',
+             'pinned_tabs'
+         ) OR key LIKE 'rating:%';
+         COMMIT;
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    );
+}
+
+/// Wipes all account-linked & personal activity data (subscriptions, profiles,
+/// watch history, playlists, search history, feed cache, channel speeds,
+/// favorite channels, ratings, and cached account metadata) while keeping
+/// general application preferences intact.
+pub fn clear_account_data() {
+    {
+        let conn = db().lock();
+        clear_account_tables(&conn);
+    }
+    update_settings(|s| {
+        s.favorite_channels.clear();
+    });
+    bump_generation();
+}
+
 #[cfg(windows)]
 mod dpapi {
     use base64::Engine;
@@ -2779,5 +2824,59 @@ mod audit_security_and_logic_tests {
         assert_eq!(parsed.voice_search_secondary_lang, "");
         assert!(parsed.voice_search_auto_correct);
         assert!(parsed.voice_search_mute_player, "legacy config should mute player during voice search by default");
+    }
+
+    #[test]
+    fn clear_account_tables_wipes_all_account_data_and_keeps_protected_playlists() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TABLES).unwrap();
+        conn.execute("INSERT INTO playlists(name, created_at, protected, yt_id) VALUES ('Watch later', 1, 1, 'WL')", []).unwrap();
+        conn.execute("INSERT INTO playlists(name, created_at, protected, yt_id) VALUES ('User List', 2, 0, 'PL1')", []).unwrap();
+        conn.execute("INSERT INTO playlist_items(playlist_id, video_id, json, added_at, position) VALUES (1, 'v1', '{}', 1, 0)", []).unwrap();
+        conn.execute("INSERT INTO subscriptions(channel_id, name, avatar, added_at) VALUES ('UC1', 'Chan', NULL, 1)", []).unwrap();
+        conn.execute("INSERT INTO profiles(name, color) VALUES ('Work', 0)", []).unwrap();
+        conn.execute("INSERT INTO profile_channels(profile_id, channel_id) VALUES (1, 'UC1')", []).unwrap();
+        conn.execute("INSERT INTO history(video_id, json, watched_at, progress, duration) VALUES ('v1', '{}', 1, 10.0, 100.0)", []).unwrap();
+        conn.execute("INSERT INTO history_sync(video_id, account) VALUES ('v1', 'acc')", []).unwrap();
+        conn.execute("INSERT INTO saved_playlists(playlist_id, json, added_at) VALUES ('PL2', '{}', 1)", []).unwrap();
+        conn.execute("INSERT INTO search_history(query, at) VALUES ('secret', 1)", []).unwrap();
+        conn.execute("INSERT INTO feed_cache(channel_id, json, fetched_at) VALUES ('UC1', '[]', 1)", []).unwrap();
+        conn.execute("INSERT INTO channel_speed(channel_id, speed) VALUES ('UC1', 1.5)", []).unwrap();
+        for (k, v) in [
+            ("account_subscriptions", "{}"),
+            ("channel_avatar_cache", "{}"),
+            ("subs_synced_at", "123"),
+            ("home_cache", "[]"),
+            ("dead_channels", "{}"),
+            ("channel_seen_at", "{}"),
+            ("last_session", "{}"),
+            ("pinned_tabs", "[]"),
+            ("rating:dQw4w9WgXcQ", "1"),
+            ("window", r#"{"w":1200}"#),
+        ] {
+            conn.execute("INSERT INTO kv(key, value) VALUES (?1, ?2)", params![k, v]).unwrap();
+        }
+
+        clear_account_tables(&conn);
+
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(count("subscriptions"), 0);
+        assert_eq!(count("profiles"), 0);
+        assert_eq!(count("profile_channels"), 0);
+        assert_eq!(count("history"), 0);
+        assert_eq!(count("history_sync"), 0);
+        assert_eq!(count("playlist_items"), 0);
+        assert_eq!(count("saved_playlists"), 0);
+        assert_eq!(count("search_history"), 0);
+        assert_eq!(count("feed_cache"), 0);
+        assert_eq!(count("channel_speed"), 0);
+        assert_eq!(count("playlists"), 1, "only protected Watch later playlist should remain");
+        let yt_id: Option<String> = conn.query_row("SELECT yt_id FROM playlists WHERE protected=1", [], |r| r.get(0)).unwrap();
+        assert!(yt_id.is_none(), "protected playlist yt_id must be cleared");
+        assert_eq!(count("kv"), 1, "only non-account kv ('window') should remain");
+        let remaining_key: String = conn.query_row("SELECT key FROM kv", [], |r| r.get(0)).unwrap();
+        assert_eq!(remaining_key, "window");
     }
 }

@@ -224,6 +224,15 @@ impl ThumbDiskCache {
         }
         victims
     }
+
+    /// Removes all cached thumbnail files from disk and resets the in-memory index.
+    pub fn clear(&self) {
+        let mut idx = self.index.lock();
+        let _ = std::fs::remove_dir_all(&self.dir);
+        idx.entries.clear();
+        idx.total_bytes = 0;
+        idx.initialized = true;
+    }
 }
 
 fn global_cache() -> &'static ThumbDiskCache {
@@ -262,6 +271,11 @@ pub fn remove(url: &str) {
         return;
     }
     global_cache().remove(url);
+}
+
+/// Clears all cached thumbnails from `<data_dir>/thumb-cache` (used on sign-out).
+pub fn clear() {
+    global_cache().clear();
 }
 
 fn key_hash(url: &str) -> [u8; 32] {
