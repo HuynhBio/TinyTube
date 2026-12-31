@@ -1,101 +1,131 @@
-"""Generates the app icon in every accent colour.
+"""Generates TinyTube app icons (squircle PNG + multi-size ICO) in every accent colour.
 
     python tools/accent_icons.py
 
-Writes assets/accent/<rrggbb>.ico (Windows: window, taskbar, shortcuts) and
-assets/accent/<rrggbb>.png (Linux menu icon). The gradient
-math matches `accent_stops` in src/ui/mod.rs, so the in-app logo looks the same.
+Writes:
+  - assets/logo.png (256x256 default brand icon)
+  - assets/tinytube.ico (default multi-size Windows icon)
+  - assets/accent/<rrggbb>.ico (Windows window, taskbar, shortcuts)
+  - assets/accent/<rrggbb>.png (Linux menu icon)
+
+Geometry matches assets/logo.svg (bold geometric 't' flush-joined with a rounded Play triangle),
+centered inside a dark #18181B squircle with ~19% safe-area padding per logo.md.
 """
-import colorsys
+import math
 import os
 from PIL import Image, ImageDraw
 
 ACCENTS = [0xFF0033, 0xF0307E, 0xAB47BC, 0x3EA6FF, 0x00BFA5, 0x2BA640, 0xFFA000]
-BRAND = 0xF0307E
-OUT = os.path.join(os.path.dirname(__file__), "..", "assets", "accent")
-S = 1024  # drawn large, scaled down for smooth edges
+DEFAULT_PLAY = 0xFF0000
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+OUT = os.path.join(ROOT, "assets", "accent")
+S = 1024  # supersampled canvas, downscaled with LANCZOS for crisp anti-aliasing
 
 
 def rgb(c):
-    return ((c >> 16) & 255, (c >> 8) & 255, c & 255)
+    return ((c >> 16) & 255, (c >> 8) & 255, c & 255, 255)
 
 
-def hsl_shift(c, dh, sk, lk):
-    r, g, b = (x / 255 for x in rgb(c))
-    h, l, s = colorsys.rgb_to_hls(r, g, b)
-    h = (h + dh / 360.0) % 1.0
-    s = max(0.0, min(1.0, s * sk))
-    l = max(0.0, min(1.0, l * lk))
-    r, g, b = colorsys.hls_to_rgb(h, l, s)
-    return (round(r * 255), round(g * 255), round(b * 255))
+def sample_arc(cx, cy, r, a0_deg, a1_deg, steps=48):
+    pts = []
+    for i in range(steps + 1):
+        t = i / steps
+        ang = math.radians(a0_deg + (a1_deg - a0_deg) * t)
+        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    return pts
 
 
-def stops(accent):
-    if accent == BRAND:
-        return [rgb(0xFF5A5F), rgb(0xF0307E), rgb(0x7A3CF5)]
-    return [hsl_shift(accent, -12, 1.0, 1.18), rgb(accent), hsl_shift(accent, 32, 0.95, 0.72)]
+def sample_quad(p0, p1, p2, steps=32):
+    pts = []
+    for i in range(steps + 1):
+        t = i / steps
+        mt = 1.0 - t
+        x = mt * mt * p0[0] + 2 * mt * t * p1[0] + t * t * p2[0]
+        y = mt * mt * p0[1] + 2 * mt * t * p1[1] + t * t * p2[1]
+        pts.append((x, y))
+    return pts
 
 
-def lerp(a, b, t):
-    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+def t_polygon_64():
+    """Exact polygon sampling of the 't' <path> in assets/logo.svg (64x64 viewBox)."""
+    pts = []
+    pts += sample_arc(18.0, 10.5, 2.5, 180, 270, 16)
+    pts += sample_arc(22.5, 10.5, 2.5, 270, 360, 16)
+    pts.append((25.0, 17.5))
+    pts += sample_arc(29.5, 20.0, 2.5, 270, 360, 16)
+    pts += sample_arc(29.5, 23.0, 2.5, 0, 90, 16)
+    pts.append((25.0, 25.5))
+    pts += sample_arc(29.5, 42.0, 4.5, 180, 90, 24)
+    pts.append((34.0, 46.5))
+    pts.append((34.0, 56.0))
+    pts += sample_arc(29.5, 42.0, 14.0, 90, 180, 48)
+    pts.append((15.5, 25.5))
+    pts += sample_arc(11.0, 23.0, 2.5, 90, 180, 16)
+    pts += sample_arc(11.0, 20.0, 2.5, 180, 270, 16)
+    pts.append((15.5, 17.5))
+    return pts
 
 
-def gradient(st):
-    # diagonal gradient, top-left to bottom-right, through three stops
-    img = Image.new("RGB", (S, S))
-    px = img.load()
-    for y in range(S):
-        for x in range(S):
-            t = (x + y) / (2 * (S - 1))
-            px[x, y] = lerp(st[0], st[1], t * 2) if t < 0.5 else lerp(st[1], st[2], (t - 0.5) * 2)
-    return img
+def play_polygon_64():
+    """Exact polygon sampling of the Play <path> in assets/logo.svg (64x64 viewBox)."""
+    pts = []
+    pts += sample_quad((33.5, 30.5), (33.5, 26.8), (36.66, 28.72), 24)
+    pts += sample_quad((54.15, 39.38), (57.5, 41.4), (54.15, 43.42), 24)
+    pts.append((33.5, 56.0))
+    return pts
 
 
-def logo(accent):
-    k = S / 64
-    base = gradient(stops(accent))
-    mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([2 * k, 2 * k, 62 * k, 62 * k], radius=17 * k, fill=255)
+def map_points(pts, scale, ox, oy):
+    return [(x * scale + ox, y * scale + oy) for (x, y) in pts]
+
+
+def render_app_icon(play_color, dark_bg=True):
+    """Renders a 1024x1024 squircle app icon with ~19% safe-area padding."""
     out = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    out.paste(base, (0, 0), mask)
-    # gloss on the upper half
-    gloss = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(gloss)
-    for y in range(int(2 * k), int(32 * k)):
-        a = int(255 * 0.28 * (1 - (y - 2 * k) / (30 * k)))
-        gd.line([(0, y), (S, y)], fill=(255, 255, 255, a))
-    gmask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(gmask).rounded_rectangle([2 * k, 2 * k, 62 * k, 62 * k], radius=17 * k, fill=255)
-    out.alpha_composite(Image.composite(gloss, Image.new("RGBA", (S, S), (0, 0, 0, 0)), gmask))
     d = ImageDraw.Draw(out)
-    w = int(3.6 * k)
-    for (x1, x2, y, op) in [(11, 21, 24, 0.65), (8, 22, 32, 0.9), (11, 21, 40, 0.65)]:
-        layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        ld = ImageDraw.Draw(layer)
-        ld.line([(x1 * k, y * k), (x2 * k, y * k)], fill=(255, 255, 255, int(255 * op)), width=w)
-        r = w / 2
-        for cx in (x1 * k, x2 * k):
-            ld.ellipse([cx - r, y * k - r, cx + r, y * k + r], fill=(255, 255, 255, int(255 * op)))
-        out.alpha_composite(layer)
-    tri = [(29 * k, 19.5 * k), (48.5 * k, 32 * k), (29 * k, 44.5 * k)]
-    d.polygon(tri, fill=(255, 255, 255, 255))
-    d.line(tri + [tri[0]], fill=(255, 255, 255, 255), width=int(5 * k), joint="curve")
-    for (x, y) in tri:
-        r = 2.5 * k
-        d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, 255))
+
+    k = S / 64.0
+    bg_fill = (24, 24, 27, 255) if dark_bg else (255, 255, 255, 255)
+    rim_fill = (48, 48, 54, 255) if dark_bg else (228, 228, 231, 255)
+    t_fill = (255, 255, 255, 255) if dark_bg else (24, 24, 27, 255)
+
+    # Squircle background with crisp 1px subtle rim
+    d.rounded_rectangle([2 * k, 2 * k, 62 * k, 62 * k], radius=16 * k, fill=bg_fill, outline=rim_fill, width=max(1, int(1.2 * k)))
+
+    # Place the 48x48 active glyph (x in [8,56], y in [8,56]) inside ~19% padding each side
+    # Target glyph box inside squircle [2..62]: size = 38.4/64 -> scale = 0.80 * k, centered at (32*k, 32*k)
+    scale = 0.78 * k
+    ox = (32.0 - 32.0 * 0.78 + 0.6) * k
+    oy = (32.0 - 32.0 * 0.78) * k
+
+    d.polygon(map_points(t_polygon_64(), scale, ox, oy), fill=t_fill)
+    d.polygon(map_points(play_polygon_64(), scale, ox, oy), fill=rgb(play_color))
     return out
+
+
+def save_ico(img, path):
+    img.resize((256, 256), Image.LANCZOS).save(
+        path,
+        sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)],
+    )
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
+    # Default brand icon (dark squircle + white 't' + pure #FF0000 Play)
+    default_icon = render_app_icon(DEFAULT_PLAY, dark_bg=True)
+    default_icon.resize((256, 256), Image.LANCZOS).save(os.path.join(ROOT, "assets", "logo.png"))
+    save_ico(default_icon, os.path.join(ROOT, "assets", "tinytube.ico"))
+    print("wrote assets/logo.png & assets/tinytube.ico")
+
     for a in ACCENTS:
-        img = logo(a)
+        # For the red accent (0xFF0033), use pure #FF0000 per logo.md
+        play_col = DEFAULT_PLAY if a == 0xFF0033 else a
+        img = render_app_icon(play_col, dark_bg=True)
         name = f"{a:06x}"
         img.resize((256, 256), Image.LANCZOS).save(os.path.join(OUT, name + ".png"))
-        img.resize((256, 256), Image.LANCZOS).save(
-            os.path.join(OUT, name + ".ico"), sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256)]
-        )
-        print("wrote", name)
+        save_ico(img, os.path.join(OUT, name + ".ico"))
+        print("wrote accent", name)
 
 
 if __name__ == "__main__":

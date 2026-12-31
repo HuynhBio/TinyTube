@@ -6827,7 +6827,7 @@ impl AppView {
                             .cursor_pointer()
                             .on_click(Self::open_route_click(Route::Home, cx))
                             .on_aux_click(Self::middle_click_new_tab(Route::Home, cx))
-                            .child(crate::ui::logo(rem * 1.75))
+                            .child(crate::ui::logo(rem * 1.75, cx))
                             .when(show_wordmark, |d| d.child(crate::ui::wordmark(cx))),
                     ),
             )

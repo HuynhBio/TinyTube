@@ -27,10 +27,18 @@ impl AssetSource for Assets {
         if path == "brand/logo.svg" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/logo.svg"))));
         }
-        if let Some(hex) = path.strip_prefix("brand/logo-").and_then(|p| p.strip_suffix(".svg"))
-            && let Ok(accent) = u32::from_str_radix(hex, 16) {
-                return Ok(Some(Cow::Owned(crate::ui::app_icon::logo_svg(accent).into_bytes())));
+        if let Some(rest) = path.strip_prefix("brand/logo-").and_then(|p| p.strip_suffix(".svg")) {
+            let (dark, hex) = if let Some(h) = rest.strip_prefix("dark-") {
+                (true, h)
+            } else if let Some(h) = rest.strip_prefix("light-") {
+                (false, h)
+            } else {
+                (true, rest)
+            };
+            if let Ok(accent) = u32::from_str_radix(hex, 16) {
+                return Ok(Some(Cow::Owned(crate::ui::app_icon::logo_svg(accent, dark).into_bytes())));
             }
+        }
         if let Some((_, body)) = EXTRA.iter().find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Owned(format!("{SVG_HEAD}{body}</svg>").into_bytes())));
         }

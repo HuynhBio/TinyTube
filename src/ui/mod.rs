@@ -1227,11 +1227,11 @@ pub fn copy_text_to_clipboard(text: String, cx: &mut App) {
     toast(cx, crate::i18n::t("Copied to clipboard"));
 }
 
-/// The TinyTube app logo.
-/// The logo, in the current accent colour.
-pub fn logo(size: Pixels) -> Img {
+/// The TinyTube app logo, adapted to Dark/Light mode and the current accent colour.
+pub fn logo(size: Pixels, cx: &App) -> Img {
     let accent = app_icon::icon_accent(crate::store::settings_snapshot().accent);
-    img(SharedString::from(format!("brand/logo-{accent:06x}.svg"))).size(size).flex_none()
+    let mode = if pal(cx).dark { "dark" } else { "light" };
+    img(SharedString::from(format!("brand/logo-{mode}-{accent:06x}.svg"))).size(size).flex_none()
 }
 
 /// "TinyTube" wordmark next to the logo.
