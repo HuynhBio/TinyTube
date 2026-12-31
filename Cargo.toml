@@ -19,7 +19,9 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "modern_sqlite"] }
+# Use OS-native TLS (SChannel on Windows, OpenSSL on Linux) instead of bundling
+# rustls/ring/webpki-roots to save ~2-3 MB.
+ureq = { version = "3", default-features = false, features = ["gzip", "json", "socks-proxy", "native-tls-no-default"] }
 parking_lot = "0.12"
 sha2 = "0.11"
 base64 = "0.22"
@@ -41,13 +43,13 @@ sha1 = "0.11"
 rquickjs = { version = "0.14", features = ["disable-assertions"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# Use Windows SChannel instead of rustls/ring/webpki-roots to save ~2 MB.
-ureq = { version = "3", default-features = false, features = ["gzip", "json", "socks-proxy", "native-tls-no-default"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "modern_sqlite"] }
 # already in the tree through GPUI's Windows backend
 windows = { version = "0.62", features = ["Foundation", "Media", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-ureq = { version = "3", features = ["json", "socks-proxy"] }
+# Dynamically link against system libsqlite3 on Linux/Unix instead of bundling SQLite (~1.5 MB).
+rusqlite = { version = "0.43", default-features = false, features = ["modern_sqlite"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # already in the tree through GPUI (ashpd); MPRIS for the desktop's media widget, see src/mpris.rs
@@ -65,6 +67,19 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Dedicated size-optimized profile (use with `--profile release-min`,
+# and optionally pinned nightly `-Z build-std` via `tools/build-linux.sh --min-size`).
+[profile.release-min]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+overflow-checks = false
+debug = false
+debug-assertions = false
 
 [build-dependencies]
 flate2 = "1"

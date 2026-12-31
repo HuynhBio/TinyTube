@@ -121,11 +121,11 @@ Tải bản phát hành mới nhất tại trang **[GitHub Releases](https://git
   chmod +x tinytube
   ./tinytube
   ```
-- **Yêu cầu thư viện runtime**: Cần có `libmpv` trên hệ thống để phát video (và driver Vulkan như `mesa-vulkan-drivers` nếu hệ thống chưa có):
-  - **Debian / Ubuntu**: `sudo apt install libmpv2` *(Ubuntu 22.04: `libmpv1`)*
-  - **Fedora / RHEL**: `sudo dnf install mpv-libs`
-  - **Arch Linux / Manjaro**: `sudo pacman -S mpv`
-  - **openSUSE**: `sudo zypper install libmpv2`
+- **Yêu cầu thư viện runtime**: Cần có `libmpv` để phát video, cùng các thư viện hệ thống liên kết động (`openssl`, `sqlite3` — thường đã cài sẵn trên hầu hết distro) và driver Vulkan (như `mesa-vulkan-drivers` nếu hệ thống chưa có):
+  - **Debian / Ubuntu**: `sudo apt install libmpv2 libsqlite3-0` *(Ubuntu 22.04: `libmpv1`)*
+  - **Fedora / RHEL**: `sudo dnf install mpv-libs sqlite-libs`
+  - **Arch Linux / Manjaro**: `sudo pacman -S mpv sqlite`
+  - **openSUSE**: `sudo zypper install libmpv2 libsqlite3-0`
 
 ### Chế độ di động (Portable)
 
@@ -268,16 +268,20 @@ Yêu cầu chung: **Rust 1.92+** và **Git**.
 
 ### Cách 1: Dùng script tự động (khuyên dùng)
 
-Hai script có sẵn sẽ tự kiểm tra đầy đủ phiên bản Rust, trình biên dịch, thư viện hệ thống, `libmpv` và gợi ý lệnh cài gói nếu thiếu:
+Hai script tự động kiểm tra phiên bản Rust, trình biên dịch, thư viện hệ thống (`openssl`, `sqlite3`, Wayland/X11/Vulkan...), `libmpv`, `7-Zip` và gợi ý chính xác lệnh cài gói nếu thiếu. Cả hai mặc định truyền `--locked` để đảm bảo build tái lập đúng theo `Cargo.lock`:
 
 * **Windows (PowerShell)**:
   ```powershell
   git clone https://github.com/HuynhBio/TinyTube.git
   cd TinyTube
-  .\tools\build-windows.ps1                      # Kiểm tra phụ thuộc & build release
-  .\tools\build-windows.ps1 -CheckOnly           # Chỉ kiểm tra phụ thuộc
-  .\tools\build-windows.ps1 -NoVoiceSearch       # Bỏ tìm kiếm giọng nói (tinyasr/cpal)
-  .\tools\build-windows.ps1 -Test -Package       # Build, chạy test & đóng gói ZIP / setup.exe vào dist\
+  .\tools\build-windows.ps1                          # Kiểm tra phụ thuộc & build release (--locked)
+  .\tools\build-windows.ps1 -MinSize                 # Build tối ưu dung lượng (release-min + nightly build-std)
+  .\tools\build-windows.ps1 -MinSize -Package        # Build tối ưu dung lượng & đóng gói .7z vào dist\
+  .\tools\build-windows.ps1 -Target x86_64-pc-windows-msvc -Package
+  .\tools\build-windows.ps1 -CheckOnly               # Chỉ kiểm tra phụ thuộc (thêm -MinSize để kiểm tra nightly)
+  .\tools\build-windows.ps1 -NoVoiceSearch           # Bỏ tìm kiếm giọng nói (tinyasr/cpal)
+  .\tools\build-windows.ps1 -Test -Package           # Build, chạy test & đóng gói .7z vào dist\
+  .\tools\build-windows.ps1 -Package -Installer      # Đóng gói thêm bộ cài setup.exe (nếu có Inno Setup 6)
   ```
 
 * **Linux (Ubuntu / Debian / Fedora / Arch / openSUSE)**:
@@ -285,11 +289,15 @@ Hai script có sẵn sẽ tự kiểm tra đầy đủ phiên bản Rust, trình
   git clone https://github.com/HuynhBio/TinyTube.git
   cd TinyTube
   chmod +x tools/build-linux.sh
-  ./tools/build-linux.sh                  # Kiểm tra phụ thuộc & build release
-  ./tools/build-linux.sh --check-only     # Chỉ kiểm tra phụ thuộc
-  ./tools/build-linux.sh --no-voice-search
-  ./tools/build-linux.sh --test --package # Build, chạy test & đóng gói .tar.gz vào dist/
+  ./tools/build-linux.sh                             # Kiểm tra phụ thuộc & build release (--locked)
+  ./tools/build-linux.sh --min-size                  # Build tối ưu dung lượng (release-min + nightly build-std)
+  ./tools/build-linux.sh --min-size --package        # Build tối ưu dung lượng & đóng gói .7z vào dist/
+  ./tools/build-linux.sh --target x86_64-unknown-linux-gnu --package
+  ./tools/build-linux.sh --check-only                # Chỉ kiểm tra phụ thuộc (thêm --min-size để kiểm tra nightly)
+  ./tools/build-linux.sh --no-voice-search           # Bỏ tìm kiếm giọng nói (tinyasr/cpal/ALSA)
+  ./tools/build-linux.sh --test --package            # Build, chạy test & đóng gói .7z vào dist/
   ```
+  > **Lưu ý đóng gói `.7z`**: Script dùng `7z` / `7zz` (nén LZMA2 tối đa `-mx=9 -mfb=64 -md=64m -ms=on`). Nếu máy chưa cài 7-Zip (`winget install 7zip.7zip` trên Windows; `p7zip-full` / `7zip` trên Linux), script sẽ tự dự phòng sang `.zip` (Windows) hoặc `.tar.gz` (Linux).
 
 ---
 
@@ -301,27 +309,45 @@ Hai script có sẵn sẽ tự kiểm tra đầy đủ phiên bản Rust, trình
    * **Rust 1.92+**: tải từ [rustup.rs](https://rustup.rs) hoặc `winget install Rustlang.Rustup` *(nếu đã cài, chạy `rustup update stable`)*.
    * **Visual Studio Build Tools (C++ x64) & Windows 10/11 SDK**: cài workload **Desktop development with C++** (cần `cl.exe`, `link.exe` và `rc.exe` để nhúng icon/manifest qua `embed-resource`).
    * **Git**: `winget install Git.Git`.
+   * **7-Zip *(tùy chọn, để đóng gói `.7z`)***: `winget install 7zip.7zip`.
 
 2. **Tải mã nguồn & chuẩn bị `libmpv-2.dll`**:
    ```powershell
    git clone https://github.com/HuynhBio/TinyTube.git
    cd TinyTube
    ```
-   * Khi build, `build.rs` sẽ tự tìm `libmpv-2.dll` trong `third_party\mpv\`, `PATH` hoặc tự tải bản đã ghim SHA-256 rồi copy vào `target\release\`.
+   * Khi build, `build.rs` sẽ tự tìm `libmpv-2.dll` trong `third_party\mpv\`, `PATH` hoặc tự tải bản đã ghim SHA-256 rồi copy vào thư mục đầu ra.
    * Nếu muốn tự đặt `libmpv-2.dll` vào `third_party\mpv\` và tắt tự tải, đặt `$env:TINYTUBE_SKIP_DLL_FETCH = "1"`.
    * Nếu muốn tự biên dịch bản `libmpv-2.dll` tối giản (< 10 MB, không phụ thuộc Vulkan/MinGW DLL) bằng MSYS2, chạy `bash tools/mpv-minimal/build-libmpv-windows.sh`.
 
 3. **Biên dịch, kiểm thử & chạy**:
-   ```powershell
-   cargo build --release --locked
-   cargo test --release --locked
-   .\target\release\tinytube.exe
-   ```
+   * **Bản `release` tiêu chuẩn (Rust `stable`)**:
+     ```powershell
+     cargo build --release --locked
+     cargo test --release --locked
+     .\target\release\tinytube.exe
+     ```
+   * **Bản tối ưu dung lượng (`--profile release-min` + `std` tối giản, Rust nightly khóa cứng ngày trong [`tools/rust-nightly-toolchain.txt`](tools/rust-nightly-toolchain.txt))**:
+     ```powershell
+     # Cài đúng bản nightly đã khóa cứng kèm rust-src (chỉ cần chạy 1 lần)
+     rustup toolchain install nightly-2026-12-29 --component rust-src
 
-4. **Đóng gói bộ cài `.exe` *(tùy chọn)***:
-   * Cài Inno Setup 6 (`winget install JRSoftware.InnoSetup`), sau đó chạy:
+     # Luôn chỉ định rõ --target và --locked
+     $env:RUSTFLAGS = "-Zunstable-options -C panic=immediate-abort -Zlocation-detail=none"
+     cargo +nightly-2026-12-29 build `
+       --profile release-min `
+       --target x86_64-pc-windows-msvc `
+       --locked `
+       -Z build-std=std,panic_abort `
+       -Z build-std-features=optimize_for_size
+     Remove-Item Env:RUSTFLAGS
+     # File kết quả: target\x86_64-pc-windows-msvc\release-min\tinytube.exe
+     ```
+
+4. **Đóng gói `.7z` thủ công *(tùy chọn)***:
    ```powershell
-   & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\tinytube.iss
+   # Gom tinytube.exe, libmpv-2.dll, README.md, LICENSE và assets\licenses\* vào thư mục TinyTube-0.1.0-windows-x64 rồi nén:
+   7z a -t7z -m0=lzma2 -mx=9 -mfb=64 -md=64m -ms=on dist\TinyTube-0.1.0-windows-x64.7z TinyTube-0.1.0-windows-x64
    ```
 
 #### Linux (thủ công)
@@ -342,8 +368,8 @@ Hai script có sẵn sẽ tự kiểm tra đầy đủ phiên bản Rust, trình
        libfontconfig1-dev libfreetype-dev libwayland-dev \
        libxkbcommon-dev libxkbcommon-x11-dev \
        libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev \
-       libvulkan-dev libssl-dev libzstd-dev libasound2-dev \
-       libmpv2 mesa-vulkan-drivers
+       libvulkan-dev libssl-dev libsqlite3-dev libzstd-dev libasound2-dev \
+       libmpv2 mesa-vulkan-drivers p7zip-full
      # Lưu ý: trên Ubuntu 22.04 thay `libmpv2` bằng `libmpv1`
      ```
    * **Fedora / RHEL**:
@@ -353,16 +379,16 @@ Hai script có sẵn sẽ tự kiểm tra đầy đủ phiên bản Rust, trình
        fontconfig-devel freetype-devel wayland-devel \
        libxkbcommon-devel libxkbcommon-x11-devel \
        libX11-devel libxcb-devel vulkan-loader-devel \
-       openssl-devel libzstd-devel alsa-lib-devel \
-       mpv-libs mesa-vulkan-drivers
+       openssl-devel sqlite-devel libzstd-devel alsa-lib-devel \
+       mpv-libs mesa-vulkan-drivers p7zip-plugins
      ```
    * **Arch Linux / Manjaro**:
      ```sh
      sudo pacman -S --needed \
        base-devel pkgconf cmake clang git \
        fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 \
-       libx11 libxcb vulkan-icd-loader openssl zstd alsa-lib \
-       mpv mesa
+       libx11 libxcb vulkan-icd-loader openssl sqlite zstd alsa-lib \
+       mpv mesa 7zip
      ```
    * **openSUSE**:
      ```sh
@@ -371,7 +397,8 @@ Hai script có sẵn sẽ tự kiểm tra đầy đủ phiên bản Rust, trình
        fontconfig-devel freetype2-devel wayland-devel \
        libxkbcommon-devel libxkbcommon-x11-devel \
        libX11-devel libxcb-devel vulkan-devel \
-       libopenssl-devel libzstd-devel alsa-devel libmpv2
+       libopenssl-devel sqlite3-devel libzstd-devel alsa-devel \
+       libmpv2 7zip
      ```
    * **NixOS / Nix Flakes**: hỗ trợ sẵn qua [flake.nix](flake.nix):
      ```sh
@@ -380,17 +407,42 @@ Hai script có sẵn sẽ tự kiểm tra đầy đủ phiên bản Rust, trình
      ```
 
 3. **Biên dịch, kiểm thử & chạy**:
-   ```sh
-   git clone https://github.com/HuynhBio/TinyTube.git
-   cd TinyTube
-   cargo build --release --locked
-   cargo test --release --locked
-   ./target/release/tinytube
-   ```
-   > **Mẹo trên Linux**: Bạn có thể ép backend hiển thị bằng `TINYTUBE_BACKEND=x11 ./target/release/tinytube` hoặc `TINYTUBE_BACKEND=wayland ./target/release/tinytube`. Để tạo lối tắt ứng dụng cho người dùng hiện tại, copy `target/release/tinytube`, `assets/logo.png` (đổi tên thành `tinytube.png`), `packaging/linux/tinytube.desktop` và `packaging/linux/install.sh` vào cùng thư mục rồi chạy `./install.sh`.
+   * **Bản `release` tiêu chuẩn (Rust `stable`)**:
+     ```sh
+     git clone https://github.com/HuynhBio/TinyTube.git
+     cd TinyTube
+     cargo build --release --locked
+     cargo test --release --locked
+     ./target/release/tinytube
+     ```
+   * **Bản tối ưu dung lượng (`--profile release-min` + `std` tối giản, Rust nightly khóa cứng ngày trong [`tools/rust-nightly-toolchain.txt`](tools/rust-nightly-toolchain.txt))**:
+     ```sh
+     # Cài đúng bản nightly đã khóa cứng kèm rust-src (chỉ cần chạy 1 lần)
+     rustup toolchain install nightly-2026-12-29 --component rust-src
+
+     # Luôn chỉ định rõ --target và --locked
+     RUSTFLAGS="-Zunstable-options -C panic=immediate-abort -Zlocation-detail=none" \
+       cargo +nightly-2026-12-29 build \
+         --profile release-min \
+         --target x86_64-unknown-linux-gnu \
+         --locked \
+         -Z build-std=std,panic_abort \
+         -Z build-std-features=optimize_for_size
+     # File kết quả: target/x86_64-unknown-linux-gnu/release-min/tinytube
+     ```
+   * **Đóng gói `.7z` thủ công *(tùy chọn)***:
+     ```sh
+     # Gom tinytube, tinytube.png (từ assets/logo.png), packaging/linux/tinytube.desktop,
+     # packaging/linux/install.sh, LICENSE và README.md vào thư mục TinyTube-0.1.0-linux-x86_64 rồi nén:
+     7z a -t7z -m0=lzma2 -mx=9 -mfb=64 -md=64m -ms=on dist/TinyTube-0.1.0-linux-x86_64.7z TinyTube-0.1.0-linux-x86_64
+     ```
+   > **Mẹo trên Linux**: Bạn có thể ép backend hiển thị bằng `TINYTUBE_BACKEND=x11 ./target/release/tinytube` hoặc `TINYTUBE_BACKEND=wayland ./target/release/tinytube`. Để tạo lối tắt ứng dụng cho người dùng hiện tại, đặt `tinytube`, `tinytube.png`, `tinytube.desktop` và `install.sh` vào cùng thư mục rồi chạy `./install.sh`.
 
 #### Tùy chọn biên dịch bổ sung
-* **Không kèm tìm kiếm bằng giọng nói (`--no-default-features`)**: Loại bỏ `tinyasr` / `cpal` (giảm dung lượng file thực thi; trên Linux không cần cài `libasound2-dev` / `alsa-lib-devel`):
+* **Khác biệt giữa `[profile.release]` và `[profile.release-min]`**:
+  - `[profile.release]`: dùng với Rust `stable` mặc định, cân bằng tốc độ biên dịch và dung lượng.
+  - `[profile.release-min]`: tách riêng trong `Cargo.toml` với `lto = "fat"`, `opt-level = "z"`, `strip = "symbols"`, tắt `overflow-checks`/`debug-assertions`, thiết kế để kết hợp cùng bản nightly khóa cứng (`nightly-2026-12-29`) và `-Z build-std=std,panic_abort` nhằm giảm tối đa dung lượng file thực thi.
+* **Không kèm tìm kiếm bằng giọng nói (`--no-default-features`)**: Loại bỏ `tinyasr` / `cpal` (giảm thêm ~1–2 MB; trên Linux không cần cài `libasound2-dev` / `alsa-lib-devel`):
   ```sh
   cargo build --release --locked --no-default-features
   ```

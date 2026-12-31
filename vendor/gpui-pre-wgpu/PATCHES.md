@@ -21,3 +21,10 @@ right-to-left lines (Arabic, Hebrew, ...) need visual left-to-right glyph orderi
   `ja-JP` fell through to Noto Sans CJK SC and kanji were drawn with Simplified
   Chinese glyph shapes. The locale is reduced to `ja` / `ko` before the font
   system is built. Fixed upstream in pop-os/cosmic-text#522 (not yet released).
+
+## Trim unused `wgpu` features on Linux/FreeBSD
+
+- `Cargo.toml`: removed `"metal"` (macOS/iOS) and `"webgpu"` (WASM/browser) from
+  the Linux/FreeBSD `wgpu` dependency while retaining `"vulkan"`, `"gles"`,
+  `"wgsl"`, and `"std"` to reduce binary size without losing Vulkan or OpenGL ES
+  support.

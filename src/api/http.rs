@@ -70,23 +70,17 @@ pub fn family_of_url(url: &str) -> Option<IpFamily> {
     }
 }
 
-/// Configures TLS for every `ureq::Agent`. On Windows, `native-tls-no-default`
-/// is never selected automatically and must be set explicitly to use SChannel
-/// with the OS root certificate store.
+/// Configures TLS for every `ureq::Agent`. With `native-tls-no-default`,
+/// `ureq` never selects a TLS provider automatically and must be set explicitly
+/// to use the OS native TLS stack (SChannel on Windows, OpenSSL on Linux) with
+/// the system root certificate store.
 pub(crate) fn configure_tls(builder: ConfigBuilder<AgentScope>) -> ConfigBuilder<AgentScope> {
-    #[cfg(target_os = "windows")]
-    {
-        builder.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        )
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        builder
-    }
+    builder.tls_config(
+        ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build(),
+    )
 }
 
 impl NetworkAgent {

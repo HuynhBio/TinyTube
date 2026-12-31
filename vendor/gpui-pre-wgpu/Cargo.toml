@@ -143,13 +143,13 @@ version = "1.10"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wgpu]
 version = "30.0.1"
+# Drop unused macOS (`metal`) and browser (`webgpu`) backends on Linux/FreeBSD
+# while keeping Vulkan and OpenGL ES fallback for VMs and older GPUs.
 features = [
     "std",
-    "metal",
     "gles",
     "vulkan",
     "wgsl",
-    "webgpu",
 ]
 default-features = false
 package = "wgpu"

@@ -27,3 +27,10 @@ which makes the server send real touches instead, and `src/linux/x11/client.rs`
 forwards them as `PlatformInput::Touch` to the same recognizer. XI2 touch ids are
 unique per device, so `TouchId` is `(deviceid << 32) | detail`. This also covers
 XWayland sessions and gamescope (Steam Game Mode), which gives apps only X11.
+
+## Deduplicate `zbus` (pin `notify-rust <4.19`)
+
+`ashpd`, `accesskit_unix`, `atspi`, `oo7`, and TinyTube all depend on `zbus 5`.
+`notify-rust 4.19+` bumped to `zbus 6`, which caused Cargo to compile both
+`zbus 5` and `zbus 6` into the Linux binary. Pinning `notify-rust` to
+`>=4.11, <4.19` keeps the entire Linux dependency graph on a single `zbus 5`.

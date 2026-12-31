@@ -121,11 +121,11 @@ Download the latest release from the **[GitHub Releases](https://github.com/Huyn
   chmod +x tinytube
   ./tinytube
   ```
-- **Runtime requirement**: `libmpv` is required on the system for video playback (along with a Vulkan driver such as `mesa-vulkan-drivers` if not already installed):
-  - **Debian / Ubuntu**: `sudo apt install libmpv2` *(Ubuntu 22.04: `libmpv1`)*
-  - **Fedora / RHEL**: `sudo dnf install mpv-libs`
-  - **Arch Linux / Manjaro**: `sudo pacman -S mpv`
-  - **openSUSE**: `sudo zypper install libmpv2`
+- **Runtime requirements**: `libmpv` is required for video playback, along with dynamically linked system libraries (`openssl`, `sqlite3` — pre-installed on most distros) and a Vulkan driver (such as `mesa-vulkan-drivers` if not already installed):
+  - **Debian / Ubuntu**: `sudo apt install libmpv2 libsqlite3-0` *(Ubuntu 22.04: `libmpv1`)*
+  - **Fedora / RHEL**: `sudo dnf install mpv-libs sqlite-libs`
+  - **Arch Linux / Manjaro**: `sudo pacman -S mpv sqlite`
+  - **openSUSE**: `sudo zypper install libmpv2 libsqlite3-0`
 
 ### Portable Mode
 
@@ -268,16 +268,20 @@ General prerequisites: **Rust 1.92+** and **Git**.
 
 ### Option 1: Automated Build Scripts (Recommended)
 
-The provided scripts automatically verify the Rust version, compiler toolchain, system development libraries, and `libmpv`, printing exact install commands if anything is missing:
+Both scripts automatically verify the Rust version, compiler toolchain, system development libraries (`openssl`, `sqlite3`, Wayland/X11/Vulkan, etc.), `libmpv`, and `7-Zip`, printing exact install commands if anything is missing. Both pass `--locked` by default for reproducible builds against `Cargo.lock`:
 
 * **Windows (PowerShell)**:
   ```powershell
   git clone https://github.com/HuynhBio/TinyTube.git
   cd TinyTube
-  .\tools\build-windows.ps1                      # Check dependencies & build release
-  .\tools\build-windows.ps1 -CheckOnly           # Check dependencies only
-  .\tools\build-windows.ps1 -NoVoiceSearch       # Omit voice search (tinyasr/cpal)
-  .\tools\build-windows.ps1 -Test -Package       # Build, test & package ZIP / setup.exe into dist\
+  .\tools\build-windows.ps1                          # Check dependencies & build release (--locked)
+  .\tools\build-windows.ps1 -MinSize                 # Build minimal-size binary (release-min + nightly build-std)
+  .\tools\build-windows.ps1 -MinSize -Package        # Minimal-size build & package .7z into dist\
+  .\tools\build-windows.ps1 -Target x86_64-pc-windows-msvc -Package
+  .\tools\build-windows.ps1 -CheckOnly               # Check dependencies only (add -MinSize to verify nightly)
+  .\tools\build-windows.ps1 -NoVoiceSearch           # Omit voice search (tinyasr/cpal)
+  .\tools\build-windows.ps1 -Test -Package           # Build, test & package .7z into dist\
+  .\tools\build-windows.ps1 -Package -Installer      # Also build setup.exe (if Inno Setup 6 is installed)
   ```
 
 * **Linux (Ubuntu / Debian / Fedora / Arch / openSUSE)**:
@@ -285,11 +289,15 @@ The provided scripts automatically verify the Rust version, compiler toolchain, 
   git clone https://github.com/HuynhBio/TinyTube.git
   cd TinyTube
   chmod +x tools/build-linux.sh
-  ./tools/build-linux.sh                  # Check dependencies & build release
-  ./tools/build-linux.sh --check-only     # Check dependencies only
-  ./tools/build-linux.sh --no-voice-search
-  ./tools/build-linux.sh --test --package # Build, test & package .tar.gz into dist/
+  ./tools/build-linux.sh                             # Check dependencies & build release (--locked)
+  ./tools/build-linux.sh --min-size                  # Build minimal-size binary (release-min + nightly build-std)
+  ./tools/build-linux.sh --min-size --package        # Minimal-size build & package .7z into dist/
+  ./tools/build-linux.sh --target x86_64-unknown-linux-gnu --package
+  ./tools/build-linux.sh --check-only                # Check dependencies only (add --min-size to verify nightly)
+  ./tools/build-linux.sh --no-voice-search           # Omit voice search (tinyasr/cpal/ALSA)
+  ./tools/build-linux.sh --test --package            # Build, test & package .7z into dist/
   ```
+  > **`.7z` packaging note**: Both scripts invoke `7z` / `7zz` with maximum LZMA2 compression (`-mx=9 -mfb=64 -md=64m -ms=on`). If 7-Zip is not installed (`winget install 7zip.7zip` on Windows; `p7zip-full` / `7zip` on Linux), they automatically fall back to `.zip` (Windows) or `.tar.gz` (Linux).
 
 ---
 
@@ -301,27 +309,45 @@ The provided scripts automatically verify the Rust version, compiler toolchain, 
    * **Rust 1.92+**: install from [rustup.rs](https://rustup.rs) or `winget install Rustlang.Rustup` *(or run `rustup update stable`)*.
    * **Visual Studio Build Tools (C++ x64) & Windows 10/11 SDK**: install the **Desktop development with C++** workload (provides `cl.exe`, `link.exe`, and `rc.exe` for `embed-resource`).
    * **Git**: `winget install Git.Git`.
+   * **7-Zip *(optional, for `.7z` packaging)***: `winget install 7zip.7zip`.
 
 2. **Clone & prepare `libmpv-2.dll`**:
    ```powershell
    git clone https://github.com/HuynhBio/TinyTube.git
    cd TinyTube
    ```
-   * During build, `build.rs` automatically locates `libmpv-2.dll` in `third_party\mpv\` / `PATH`, or downloads a SHA-256-verified copy and places it next to `target\release\tinytube.exe`.
+   * During build, `build.rs` automatically locates `libmpv-2.dll` in `third_party\mpv\` / `PATH`, or downloads a SHA-256-verified copy and places it next to the built `tinytube.exe`.
    * To supply your own `third_party\mpv\libmpv-2.dll` and disable auto-download, set `$env:TINYTUBE_SKIP_DLL_FETCH = "1"`.
    * To build the minimal standalone `libmpv-2.dll` (< 10 MB, no Vulkan/MinGW DLL deps) via MSYS2, run `bash tools/mpv-minimal/build-libmpv-windows.sh`.
 
 3. **Compile, test & run**:
-   ```powershell
-   cargo build --release --locked
-   cargo test --release --locked
-   .\target\release\tinytube.exe
-   ```
+   * **Standard `release` build (Rust `stable`)**:
+     ```powershell
+     cargo build --release --locked
+     cargo test --release --locked
+     .\target\release\tinytube.exe
+     ```
+   * **Minimal-size build (`--profile release-min` + minimal `std`, pinned Rust nightly in [`tools/rust-nightly-toolchain.txt`](tools/rust-nightly-toolchain.txt))**:
+     ```powershell
+     # Install the pinned nightly toolchain with rust-src (one-time)
+     rustup toolchain install nightly-2026-12-29 --component rust-src
 
-4. **Build Windows `.exe` installer *(optional)***:
-   * Install Inno Setup 6 (`winget install JRSoftware.InnoSetup`), then run:
+     # Always specify --target and --locked explicitly
+     $env:RUSTFLAGS = "-Zunstable-options -C panic=immediate-abort -Zlocation-detail=none"
+     cargo +nightly-2026-12-29 build `
+       --profile release-min `
+       --target x86_64-pc-windows-msvc `
+       --locked `
+       -Z build-std=std,panic_abort `
+       -Z build-std-features=optimize_for_size
+     Remove-Item Env:RUSTFLAGS
+     # Output binary: target\x86_64-pc-windows-msvc\release-min\tinytube.exe
+     ```
+
+4. **Manual `.7z` packaging *(optional)***:
    ```powershell
-   & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\tinytube.iss
+   # Place tinytube.exe, libmpv-2.dll, README.md, LICENSE, and assets\licenses\* in TinyTube-0.1.0-windows-x64, then run:
+   7z a -t7z -m0=lzma2 -mx=9 -mfb=64 -md=64m -ms=on dist\TinyTube-0.1.0-windows-x64.7z TinyTube-0.1.0-windows-x64
    ```
 
 #### Linux (Manual)
@@ -342,8 +368,8 @@ The provided scripts automatically verify the Rust version, compiler toolchain, 
        libfontconfig1-dev libfreetype-dev libwayland-dev \
        libxkbcommon-dev libxkbcommon-x11-dev \
        libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev \
-       libvulkan-dev libssl-dev libzstd-dev libasound2-dev \
-       libmpv2 mesa-vulkan-drivers
+       libvulkan-dev libssl-dev libsqlite3-dev libzstd-dev libasound2-dev \
+       libmpv2 mesa-vulkan-drivers p7zip-full
      # Note: on Ubuntu 22.04, replace `libmpv2` with `libmpv1`
      ```
    * **Fedora / RHEL**:
@@ -353,16 +379,16 @@ The provided scripts automatically verify the Rust version, compiler toolchain, 
        fontconfig-devel freetype-devel wayland-devel \
        libxkbcommon-devel libxkbcommon-x11-devel \
        libX11-devel libxcb-devel vulkan-loader-devel \
-       openssl-devel libzstd-devel alsa-lib-devel \
-       mpv-libs mesa-vulkan-drivers
+       openssl-devel sqlite-devel libzstd-devel alsa-lib-devel \
+       mpv-libs mesa-vulkan-drivers p7zip-plugins
      ```
    * **Arch Linux / Manjaro**:
      ```sh
      sudo pacman -S --needed \
        base-devel pkgconf cmake clang git \
        fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 \
-       libx11 libxcb vulkan-icd-loader openssl zstd alsa-lib \
-       mpv mesa
+       libx11 libxcb vulkan-icd-loader openssl sqlite zstd alsa-lib \
+       mpv mesa 7zip
      ```
    * **openSUSE**:
      ```sh
@@ -371,7 +397,8 @@ The provided scripts automatically verify the Rust version, compiler toolchain, 
        fontconfig-devel freetype2-devel wayland-devel \
        libxkbcommon-devel libxkbcommon-x11-devel \
        libX11-devel libxcb-devel vulkan-devel \
-       libopenssl-devel libzstd-devel alsa-devel libmpv2
+       libopenssl-devel sqlite3-devel libzstd-devel alsa-devel \
+       libmpv2 7zip
      ```
    * **NixOS / Nix Flakes**: supported out of the box via [flake.nix](flake.nix):
      ```sh
@@ -380,17 +407,42 @@ The provided scripts automatically verify the Rust version, compiler toolchain, 
      ```
 
 3. **Compile, test & run**:
-   ```sh
-   git clone https://github.com/HuynhBio/TinyTube.git
-   cd TinyTube
-   cargo build --release --locked
-   cargo test --release --locked
-   ./target/release/tinytube
-   ```
-   > **Linux tips**: Force a specific display backend via `TINYTUBE_BACKEND=x11 ./target/release/tinytube` or `TINYTUBE_BACKEND=wayland ./target/release/tinytube`. To install a desktop entry for the current user, place `target/release/tinytube`, `assets/logo.png` (renamed to `tinytube.png`), `packaging/linux/tinytube.desktop`, and `packaging/linux/install.sh` in the same folder and run `./install.sh`.
+   * **Standard `release` build (Rust `stable`)**:
+     ```sh
+     git clone https://github.com/HuynhBio/TinyTube.git
+     cd TinyTube
+     cargo build --release --locked
+     cargo test --release --locked
+     ./target/release/tinytube
+     ```
+   * **Minimal-size build (`--profile release-min` + minimal `std`, pinned Rust nightly in [`tools/rust-nightly-toolchain.txt`](tools/rust-nightly-toolchain.txt))**:
+     ```sh
+     # Install the pinned nightly toolchain with rust-src (one-time)
+     rustup toolchain install nightly-2026-12-29 --component rust-src
+
+     # Always specify --target and --locked explicitly
+     RUSTFLAGS="-Zunstable-options -C panic=immediate-abort -Zlocation-detail=none" \
+       cargo +nightly-2026-12-29 build \
+         --profile release-min \
+         --target x86_64-unknown-linux-gnu \
+         --locked \
+         -Z build-std=std,panic_abort \
+         -Z build-std-features=optimize_for_size
+     # Output binary: target/x86_64-unknown-linux-gnu/release-min/tinytube
+     ```
+   * **Manual `.7z` packaging *(optional)***:
+     ```sh
+     # Place tinytube, tinytube.png (from assets/logo.png), packaging/linux/tinytube.desktop,
+     # packaging/linux/install.sh, LICENSE, and README.md in TinyTube-0.1.0-linux-x86_64, then run:
+     7z a -t7z -m0=lzma2 -mx=9 -mfb=64 -md=64m -ms=on dist/TinyTube-0.1.0-linux-x86_64.7z TinyTube-0.1.0-linux-x86_64
+     ```
+   > **Linux tips**: Force a specific display backend via `TINYTUBE_BACKEND=x11 ./target/release/tinytube` or `TINYTUBE_BACKEND=wayland ./target/release/tinytube`. To install a desktop entry for the current user, place `tinytube`, `tinytube.png`, `tinytube.desktop`, and `install.sh` in the same folder and run `./install.sh`.
 
 #### Additional Build Options
-* **Build without On-Device Voice Search (`--no-default-features`)**: Omits `tinyasr` / `cpal` (smaller binary; on Linux `libasound2-dev` / `alsa-lib-devel` is not required):
+* **`[profile.release]` vs `[profile.release-min]`**:
+  - `[profile.release]`: default `stable` Rust release profile, balancing compile speed and binary size.
+  - `[profile.release-min]`: dedicated minimal-size profile in `Cargo.toml` (`lto = "fat"`, `opt-level = "z"`, `strip = "symbols"`, `overflow-checks = false`, `debug-assertions = false`), designed to pair with the pinned nightly (`nightly-2026-12-29`) and `-Z build-std=std,panic_abort` for the smallest possible binary.
+* **Build without On-Device Voice Search (`--no-default-features`)**: Omits `tinyasr` / `cpal` (saves an extra ~1–2 MB; on Linux `libasound2-dev` / `alsa-lib-devel` is not required):
   ```sh
   cargo build --release --locked --no-default-features
   ```

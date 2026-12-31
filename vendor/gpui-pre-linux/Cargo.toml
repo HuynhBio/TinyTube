@@ -155,7 +155,9 @@ features = ["std"]
 default-features = false
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.notify-rust]
-version = "4"
+# Pin <4.19 so notify-rust shares zbus 5 with ashpd, accesskit_unix, oo7, and tinytube
+# instead of pulling a duplicate zbus 6 stack into the Linux binary.
+version = ">=4.11, <4.19"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.oo7]
 version = "0.6"

@@ -6,12 +6,17 @@
 #
 # Options:
 #   --release           Build release binary (default)
+#   --min-size          Build minimal-size binary using `--profile release-min`,
+#                       pinned nightly (`tools/rust-nightly-toolchain.txt`),
+#                       `-Z build-std=std,panic_abort`, `--target`, and `--locked`
+#   --target <TRIPLE>   Explicit Rust target triple (defaults to host triple)
 #   --debug             Build debug binary
 #   --no-voice-search   Build with --no-default-features (omits tinyasr / cpal / ALSA)
 #   --test              Run `cargo test` after building
-#   --package           Create dist/TinyTube-<ver>-linux-<arch>.tar.gz
+#   --package           Create dist/TinyTube-<ver>-linux-<arch>.7z (falls back to .tar.gz if 7z missing)
 #   --check-only        Only check dependencies without compiling
-#   --locked            Pass --locked to cargo commands
+#   --locked            Pass --locked to cargo commands (default: enabled)
+#   --unlocked          Allow updating Cargo.lock (ignored when --min-size is set)
 #   -h, --help          Show this help message
 
 set -euo pipefail
@@ -21,25 +26,35 @@ MIN_RUST_MINOR=92
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+PINNED_NIGHTLY="$(tr -d '[:space:]' < "$SCRIPT_DIR/rust-nightly-toolchain.txt")"
 
 PROFILE="release"
+MIN_SIZE=0
+TARGET=""
 NO_VOICE_SEARCH=0
 RUN_TESTS=0
 DO_PACKAGE=0
 CHECK_ONLY=0
-LOCKED=0
+LOCKED=1
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --release) PROFILE="release" ;;
-    --debug) PROFILE="debug" ;;
+    --release) PROFILE="release"; MIN_SIZE=0 ;;
+    --min-size) PROFILE="release-min"; MIN_SIZE=1; LOCKED=1 ;;
+    --target)
+      shift
+      [[ $# -gt 0 ]] || { echo "Missing value for --target" >&2; exit 1; }
+      TARGET="$1"
+      ;;
+    --debug) PROFILE="debug"; MIN_SIZE=0 ;;
     --no-voice-search) NO_VOICE_SEARCH=1 ;;
     --test) RUN_TESTS=1 ;;
     --package) DO_PACKAGE=1 ;;
     --check-only) CHECK_ONLY=1 ;;
     --locked) LOCKED=1 ;;
+    --unlocked) [[ "$MIN_SIZE" -eq 0 ]] && LOCKED=0 ;;
     -h|--help)
-      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -139,6 +154,24 @@ check_rust() {
   fi
 
   ok "Cargo" "$(cargo --version)"
+
+  if [[ "$MIN_SIZE" -eq 1 ]]; then
+    if ! command -v rustup >/dev/null 2>&1; then
+      miss "rustup" "required for pinned nightly '$PINNED_NIGHTLY' (-Z build-std)"
+      return
+    fi
+    if rustup toolchain list | grep -Fq "$PINNED_NIGHTLY"; then
+      ok "Pinned nightly" "$PINNED_NIGHTLY ($(rustc "+$PINNED_NIGHTLY" --version))"
+    else
+      miss "Pinned nightly" "toolchain '$PINNED_NIGHTLY' not installed (run: rustup toolchain install $PINNED_NIGHTLY --component rust-src)"
+      return
+    fi
+    if rustup component list --toolchain "$PINNED_NIGHTLY" --installed | grep -Eq '^rust-src'; then
+      ok "rust-src" "installed for $PINNED_NIGHTLY"
+    else
+      miss "rust-src" "missing for $PINNED_NIGHTLY (run: rustup component add rust-src --toolchain $PINNED_NIGHTLY)"
+    fi
+  fi
 }
 
 check_cmd() {
@@ -190,6 +223,7 @@ check_build_deps() {
   check_pkg_config "xcb-xkb"        "libxcb-xkb-dev"         "libxcb-devel"            "libxcb"        "libxcb-devel"
   check_pkg_config "vulkan"         "libvulkan-dev"          "vulkan-loader-devel"     "vulkan-icd-loader" "vulkan-devel"
   check_pkg_config "openssl"        "libssl-dev"             "openssl-devel"           "openssl"       "libopenssl-devel"
+  check_pkg_config "sqlite3"        "libsqlite3-dev"         "sqlite-devel"            "sqlite"        "sqlite3-devel"
   check_pkg_config "libzstd"        "libzstd-dev"            "libzstd-devel"           "zstd"          "libzstd-devel"
 
   if [[ "$NO_VOICE_SEARCH" -eq 0 ]]; then
@@ -206,6 +240,16 @@ check_runtime_deps() {
     ok "libmpv (runtime)" "pkg-config mpv $(pkg-config --modversion mpv)"
   else
     warn "libmpv (runtime)" "Not installed (required to play video: apt install libmpv2 | dnf install mpv-libs | pacman -S mpv)"
+  fi
+
+  if [[ "$DO_PACKAGE" -eq 1 ]]; then
+    if command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1; then
+      local zcmd
+      zcmd="$(command -v 7z || command -v 7zz)"
+      ok "7-Zip (packaging)" "$zcmd"
+    else
+      warn "7-Zip (packaging)" "Not found — will fall back to .tar.gz (install p7zip-full / 7zip)"
+    fi
   fi
 
   for tool in yt-dlp ffmpeg deno; do
@@ -252,28 +296,28 @@ print_install_hint() {
       fi
       ;;
     *)
-      echo "  Debian/Ubuntu: sudo apt-get install -y build-essential pkg-config cmake clang libfontconfig1-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev libmpv2"
-      echo "  Fedora:        sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config cmake clang fontconfig-devel freetype-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libX11-devel libxcb-devel vulkan-loader-devel openssl-devel libzstd-devel alsa-lib-devel mpv-libs"
-      echo "  Arch:          sudo pacman -S --needed base-devel pkgconf cmake clang fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libx11 libxcb vulkan-icd-loader openssl zstd alsa-lib mpv"
+      echo "  Debian/Ubuntu: sudo apt-get install -y build-essential pkg-config cmake clang libfontconfig1-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libvulkan-dev libssl-dev libsqlite3-dev libzstd-dev libasound2-dev libmpv2"
+      echo "  Fedora:        sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config cmake clang fontconfig-devel freetype-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libX11-devel libxcb-devel vulkan-loader-devel openssl-devel sqlite-devel libzstd-devel alsa-lib-devel mpv-libs"
+      echo "  Arch:          sudo pacman -S --needed base-devel pkgconf cmake clang fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libx11 libxcb vulkan-icd-loader openssl sqlite zstd alsa-lib mpv"
       ;;
   esac
 }
 
 package_linux() {
   local version="$1"
+  local bin_path="$2"
   local arch
   arch="$(uname -m)"
-  local bin_path="$REPO_ROOT/target/$PROFILE/tinytube"
   local dist_dir="$REPO_ROOT/dist"
   local pkg_name="TinyTube-${version}-linux-${arch}"
   local stage_dir="$dist_dir/$pkg_name"
 
   header "Packaging TinyTube $version (Linux $arch)"
-  rm -rf "$stage_dir" "$dist_dir/${pkg_name}.tar.gz"
+  rm -rf "$stage_dir" "$dist_dir/${pkg_name}.7z" "$dist_dir/${pkg_name}.tar.gz"
   mkdir -p "$stage_dir"
 
   cp "$bin_path" "$stage_dir/tinytube"
-  if [[ "$PROFILE" == "release" ]] && command -v strip >/dev/null 2>&1; then
+  if [[ "$PROFILE" == "release" || "$PROFILE" == "release-min" ]] && command -v strip >/dev/null 2>&1; then
     strip "$stage_dir/tinytube" || true
   fi
   cp "$REPO_ROOT/packaging/linux/tinytube.desktop" "$REPO_ROOT/packaging/linux/install.sh" "$stage_dir/"
@@ -286,11 +330,21 @@ package_linux() {
     fi
   done
 
-  tar -C "$dist_dir" -czf "$dist_dir/${pkg_name}.tar.gz" "$pkg_name"
-  rm -rf "$stage_dir"
-  local size_h
-  size_h="$(du -h "$dist_dir/${pkg_name}.tar.gz" | awk '{print $1}')"
-  ok "Tarball" "$dist_dir/${pkg_name}.tar.gz ($size_h)"
+  if command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1; then
+    local zcmd
+    zcmd="$(command -v 7z || command -v 7zz)"
+    (cd "$dist_dir" && "$zcmd" a -t7z -m0=lzma2 -mx=9 -mfb=64 -md=64m -ms=on "${pkg_name}.7z" "$pkg_name" >/dev/null)
+    rm -rf "$stage_dir"
+    local size_h
+    size_h="$(du -h "$dist_dir/${pkg_name}.7z" | awk '{print $1}')"
+    ok "7z Archive" "$dist_dir/${pkg_name}.7z ($size_h)"
+  else
+    tar -C "$dist_dir" -czf "$dist_dir/${pkg_name}.tar.gz" "$pkg_name"
+    rm -rf "$stage_dir"
+    local size_h
+    size_h="$(du -h "$dist_dir/${pkg_name}.tar.gz" | awk '{print $1}')"
+    ok "Tarball (fallback)" "$dist_dir/${pkg_name}.tar.gz ($size_h)"
+  fi
 }
 
 # ── Main ─────────────────────────────────────────────────────────────────────
@@ -315,25 +369,54 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
   exit 0
 fi
 
-header "Building TinyTube ($PROFILE)"
-CARGO_ARGS=(build)
-[[ "$PROFILE" == "release" ]] && CARGO_ARGS+=(--release)
-[[ "$NO_VOICE_SEARCH" -eq 1 ]] && CARGO_ARGS+=(--no-default-features)
-[[ "$LOCKED" -eq 1 ]] && CARGO_ARGS+=(--locked)
+if [[ -z "$TARGET" && "$MIN_SIZE" -eq 1 ]]; then
+  TARGET="$(rustc "+$PINNED_NIGHTLY" -vV | awk '/^host:/ { print $2 }')"
+fi
 
-echo "  Running: cargo ${CARGO_ARGS[*]}"
+header "Building TinyTube ($PROFILE${TARGET:+, $TARGET})"
+CARGO_CMD=(cargo)
+CARGO_ARGS=(build)
+if [[ "$MIN_SIZE" -eq 1 ]]; then
+  CARGO_CMD=(cargo "+$PINNED_NIGHTLY")
+  CARGO_ARGS+=(
+    --profile release-min
+    --target "$TARGET"
+    --locked
+    -Z build-std=std,panic_abort
+    -Z build-std-features=optimize_for_size
+  )
+else
+  [[ "$PROFILE" == "release" ]] && CARGO_ARGS+=(--release)
+  [[ -n "$TARGET" ]] && CARGO_ARGS+=(--target "$TARGET")
+  [[ "$LOCKED" -eq 1 ]] && CARGO_ARGS+=(--locked)
+fi
+[[ "$NO_VOICE_SEARCH" -eq 1 ]] && CARGO_ARGS+=(--no-default-features)
+
 START_TS="$(date +%s)"
-cargo "${CARGO_ARGS[@]}"
+if [[ "$MIN_SIZE" -eq 1 ]]; then
+  MIN_RUSTFLAGS="-Zunstable-options -C panic=immediate-abort -Zlocation-detail=none"
+  [[ -n "${RUSTFLAGS:-}" ]] && MIN_RUSTFLAGS="${RUSTFLAGS} ${MIN_RUSTFLAGS}"
+  echo "  Running: RUSTFLAGS=\"$MIN_RUSTFLAGS\" ${CARGO_CMD[*]} ${CARGO_ARGS[*]}"
+  RUSTFLAGS="$MIN_RUSTFLAGS" "${CARGO_CMD[@]}" "${CARGO_ARGS[@]}"
+else
+  echo "  Running: ${CARGO_CMD[*]} ${CARGO_ARGS[*]}"
+  "${CARGO_CMD[@]}" "${CARGO_ARGS[@]}"
+fi
 END_TS="$(date +%s)"
 
-OUT_BIN="$REPO_ROOT/target/$PROFILE/tinytube"
+if [[ -n "$TARGET" ]]; then
+  OUT_BIN="$REPO_ROOT/target/$TARGET/$PROFILE/tinytube"
+else
+  OUT_BIN="$REPO_ROOT/target/$PROFILE/tinytube"
+fi
 BIN_SIZE="$(du -h "$OUT_BIN" | awk '{print $1}')"
 ok "Built binary" "$OUT_BIN ($BIN_SIZE, $((END_TS - START_TS))s)"
 
 if [[ "$RUN_TESTS" -eq 1 ]]; then
   header "Running Tests"
   TEST_ARGS=(test)
-  [[ "$PROFILE" == "release" ]] && TEST_ARGS+=(--release)
+  [[ "$PROFILE" == "release" || "$PROFILE" == "release-min" ]] && TEST_ARGS+=(--release)
+  [[ -n "$TARGET" ]] && TEST_ARGS+=(--target "$TARGET")
   [[ "$NO_VOICE_SEARCH" -eq 1 ]] && TEST_ARGS+=(--no-default-features)
   [[ "$LOCKED" -eq 1 ]] && TEST_ARGS+=(--locked)
   echo "  Running: cargo ${TEST_ARGS[*]}"
@@ -341,7 +424,7 @@ if [[ "$RUN_TESTS" -eq 1 ]]; then
 fi
 
 if [[ "$DO_PACKAGE" -eq 1 ]]; then
-  package_linux "$VERSION"
+  package_linux "$VERSION" "$OUT_BIN"
 fi
 
 printf "\n%sBuild completed successfully!%s\n" "$C_GREEN" "$C_RESET"
