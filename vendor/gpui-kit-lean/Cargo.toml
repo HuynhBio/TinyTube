@@ -7,7 +7,7 @@ license = "Apache-2.0"
 
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12" }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["wayland", "x11"] }
 anyhow = "1"
 smallvec = "1"
 unicode-segmentation = "1"
