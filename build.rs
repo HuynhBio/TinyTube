@@ -55,7 +55,7 @@ mod compressed_assets {
             let src = manifest.join("src").join("i18n").join("locales").join(name);
             let dst = locales_out.join(format!("{name}.gz"));
             println!("cargo:rerun-if-changed=src/i18n/locales/{name}");
-            compress_file(&src, &dst);
+            compress_file(&src, &dst, false);
         }
 
         let ejs_out = out_dir.join("ejs");
@@ -64,12 +64,27 @@ mod compressed_assets {
             let src = manifest.join("third_party").join("ejs").join(name);
             let dst = ejs_out.join(format!("{name}.gz"));
             println!("cargo:rerun-if-changed=third_party/ejs/{name}");
-            compress_file(&src, &dst);
+            // Normalize CRLF -> LF so Windows checkouts with `core.autocrlf=true`
+            // always embed the exact SHA-256-pinned upstream bytes.
+            compress_file(&src, &dst, true);
         }
     }
 
-    fn compress_file(src: &Path, dst: &Path) {
-        let raw = std::fs::read(src).unwrap_or_else(|e| panic!("failed to read {}: {e}", src.display()));
+    fn compress_file(src: &Path, dst: &Path, normalize_lf: bool) {
+        let mut raw = std::fs::read(src).unwrap_or_else(|e| panic!("failed to read {}: {e}", src.display()));
+        if normalize_lf && raw.windows(2).any(|w| w == b"\r\n") {
+            let mut normalized = Vec::with_capacity(raw.len());
+            let mut i = 0;
+            while i < raw.len() {
+                if raw[i] == b'\r' && raw.get(i + 1) == Some(&b'\n') {
+                    i += 1;
+                    continue;
+                }
+                normalized.push(raw[i]);
+                i += 1;
+            }
+            raw = normalized;
+        }
         let mut encoder = GzBuilder::new()
             .mtime(0)
             .write(Vec::new(), Compression::best());

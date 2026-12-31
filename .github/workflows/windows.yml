@@ -3,7 +3,7 @@ name: Windows build
 on:
   push:
     branches: [main]
-    paths: ["src/**", "vendor/**", "Cargo.toml", "Cargo.lock", "build.rs", "assets/**", "installer/**", ".github/workflows/windows.yml"]
+    paths: [".gitattributes", "src/**", "vendor/**", "third_party/ejs/**", "Cargo.toml", "Cargo.lock", "build.rs", "assets/**", "installer/**", ".github/workflows/windows.yml"]
   pull_request:
   workflow_dispatch:
     inputs:
