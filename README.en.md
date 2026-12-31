@@ -115,32 +115,18 @@ Download the latest release from the **[GitHub Releases](https://github.com/Huyn
 
 ### Linux
 
-Choose the package format for your distribution:
-
-- **AppImage (`.AppImage`) — Recommended for any distro**: Bundles `libmpv` and `FFmpeg 9.1`, works out of the box with zero system dependencies:
+- **Archive (`.7z`)**: Extract anywhere and run `./tinytube` directly (or run `./install.sh` if included to create a per-user desktop entry without root):
   ```sh
-  chmod +x TinyTube-*.AppImage
-  ./TinyTube-*.AppImage
+  7z x TinyTube-*-linux-*.7z
+  cd TinyTube-*
+  chmod +x tinytube
+  ./tinytube
   ```
-- **Debian / Ubuntu (`.deb`)**:
-  ```sh
-  sudo apt install ./tinytube_*_amd64.deb
-  ```
-- **Fedora / openSUSE / RHEL (`.rpm`)**:
-  ```sh
-  sudo dnf install ./tinytube-*.x86_64.rpm
-  ```
-- **Tarball (`.tar.gz`)**: Extract and run the per-user installer (no root required):
-  ```sh
-  tar -xzf TinyTube-*-linux-x86_64.tar.gz
-  cd TinyTube-*-linux-x86_64
-  ./install.sh
-  # To uninstall: ./install.sh --uninstall
-  ```
-  > **Note for `.tar.gz` / source builds on Linux**: `libmpv` is required at runtime for playback:
-  > - Debian / Ubuntu: `sudo apt install libmpv2` *(Ubuntu 22.04: `libmpv1`)*
-  > - Fedora: `sudo dnf install mpv-libs`
-  > - Arch Linux: `sudo pacman -S mpv`
+- **Runtime requirement**: `libmpv` is required on the system for video playback (along with a Vulkan driver such as `mesa-vulkan-drivers` if not already installed):
+  - **Debian / Ubuntu**: `sudo apt install libmpv2` *(Ubuntu 22.04: `libmpv1`)*
+  - **Fedora / RHEL**: `sudo dnf install mpv-libs`
+  - **Arch Linux / Manjaro**: `sudo pacman -S mpv`
+  - **openSUSE**: `sudo zypper install libmpv2`
 
 ### Portable Mode
 
@@ -279,39 +265,137 @@ All shortcuts can be searched and customized in **Settings → Shortcuts** (`Ctr
 
 ## Build from Source
 
-Requires **Rust 1.92+**.
+General prerequisites: **Rust 1.92+** and **Git**.
 
-### Windows
-Run the build script to automatically verify dependencies (Rust 1.92+, MSVC Build Tools, Windows SDK, `libmpv-2.dll`) and compile:
+### Option 1: Automated Build Scripts (Recommended)
 
-```powershell
-git clone https://github.com/HuynhBio/TinyTube.git
-cd TinyTube
-.\tools\build-windows.ps1            # Check dependencies & build release
-.\tools\build-windows.ps1 -CheckOnly # Check dependencies only
-.\tools\build-windows.ps1 -Package   # Build release + package portable ZIP / setup.exe
-```
+The provided scripts automatically verify the Rust version, compiler toolchain, system development libraries, and `libmpv`, printing exact install commands if anything is missing:
 
-Or run `cargo build --release` directly (`build.rs` automatically locates or downloads `libmpv-2.dll`; see `tools/mpv-minimal/build-libmpv-windows.sh` for building the minimal < 10 MB DLL).
+* **Windows (PowerShell)**:
+  ```powershell
+  git clone https://github.com/HuynhBio/TinyTube.git
+  cd TinyTube
+  .\tools\build-windows.ps1                      # Check dependencies & build release
+  .\tools\build-windows.ps1 -CheckOnly           # Check dependencies only
+  .\tools\build-windows.ps1 -NoVoiceSearch       # Omit voice search (tinyasr/cpal)
+  .\tools\build-windows.ps1 -Test -Package       # Build, test & package ZIP / setup.exe into dist\
+  ```
 
-### Linux (Ubuntu / Debian / Fedora / Arch / openSUSE)
-Run the build script to automatically verify all required system libraries (`pkg-config`, Wayland/X11, Vulkan, OpenSSL, zstd, ALSA, `libmpv`) and print the exact install command for your distro if anything is missing:
+* **Linux (Ubuntu / Debian / Fedora / Arch / openSUSE)**:
+  ```sh
+  git clone https://github.com/HuynhBio/TinyTube.git
+  cd TinyTube
+  chmod +x tools/build-linux.sh
+  ./tools/build-linux.sh                  # Check dependencies & build release
+  ./tools/build-linux.sh --check-only     # Check dependencies only
+  ./tools/build-linux.sh --no-voice-search
+  ./tools/build-linux.sh --test --package # Build, test & package .tar.gz into dist/
+  ```
 
-```sh
-git clone https://github.com/HuynhBio/TinyTube.git
-cd TinyTube
-chmod +x tools/build-linux.sh
-./tools/build-linux.sh               # Check dependencies & build release
-./tools/build-linux.sh --check-only  # Check dependencies only
-./tools/build-linux.sh --package     # Build release + package .tar.gz
-```
+---
 
-### Build without On-Device Voice Search
-To omit `tinyasr` / `cpal` (smaller binary size), pass `--no-default-features`:
+### Option 2: Full Manual Build
 
-```powershell
-cargo build --release --no-default-features
-```
+#### Windows (Manual)
+
+1. **Install required tools**:
+   * **Rust 1.92+**: install from [rustup.rs](https://rustup.rs) or `winget install Rustlang.Rustup` *(or run `rustup update stable`)*.
+   * **Visual Studio Build Tools (C++ x64) & Windows 10/11 SDK**: install the **Desktop development with C++** workload (provides `cl.exe`, `link.exe`, and `rc.exe` for `embed-resource`).
+   * **Git**: `winget install Git.Git`.
+
+2. **Clone & prepare `libmpv-2.dll`**:
+   ```powershell
+   git clone https://github.com/HuynhBio/TinyTube.git
+   cd TinyTube
+   ```
+   * During build, `build.rs` automatically locates `libmpv-2.dll` in `third_party\mpv\` / `PATH`, or downloads a SHA-256-verified copy and places it next to `target\release\tinytube.exe`.
+   * To supply your own `third_party\mpv\libmpv-2.dll` and disable auto-download, set `$env:TINYTUBE_SKIP_DLL_FETCH = "1"`.
+   * To build the minimal standalone `libmpv-2.dll` (< 10 MB, no Vulkan/MinGW DLL deps) via MSYS2, run `bash tools/mpv-minimal/build-libmpv-windows.sh`.
+
+3. **Compile, test & run**:
+   ```powershell
+   cargo build --release --locked
+   cargo test --release --locked
+   .\target\release\tinytube.exe
+   ```
+
+4. **Build Windows `.exe` installer *(optional)***:
+   * Install Inno Setup 6 (`winget install JRSoftware.InnoSetup`), then run:
+   ```powershell
+   & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\tinytube.iss
+   ```
+
+#### Linux (Manual)
+
+1. **Install Rust 1.92+**:
+   ```sh
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   # Or if rustup is already installed:
+   rustup update stable
+   ```
+
+2. **Install build & runtime system packages for your distribution**:
+   * **Ubuntu / Debian**:
+     ```sh
+     sudo apt-get update
+     sudo apt-get install -y \
+       build-essential pkg-config cmake clang git \
+       libfontconfig1-dev libfreetype-dev libwayland-dev \
+       libxkbcommon-dev libxkbcommon-x11-dev \
+       libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev \
+       libvulkan-dev libssl-dev libzstd-dev libasound2-dev \
+       libmpv2 mesa-vulkan-drivers
+     # Note: on Ubuntu 22.04, replace `libmpv2` with `libmpv1`
+     ```
+   * **Fedora / RHEL**:
+     ```sh
+     sudo dnf install -y \
+       gcc gcc-c++ make pkgconf-pkg-config cmake clang git \
+       fontconfig-devel freetype-devel wayland-devel \
+       libxkbcommon-devel libxkbcommon-x11-devel \
+       libX11-devel libxcb-devel vulkan-loader-devel \
+       openssl-devel libzstd-devel alsa-lib-devel \
+       mpv-libs mesa-vulkan-drivers
+     ```
+   * **Arch Linux / Manjaro**:
+     ```sh
+     sudo pacman -S --needed \
+       base-devel pkgconf cmake clang git \
+       fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 \
+       libx11 libxcb vulkan-icd-loader openssl zstd alsa-lib \
+       mpv mesa
+     ```
+   * **openSUSE**:
+     ```sh
+     sudo zypper install -y \
+       gcc gcc-c++ make pkg-config cmake clang git \
+       fontconfig-devel freetype2-devel wayland-devel \
+       libxkbcommon-devel libxkbcommon-x11-devel \
+       libX11-devel libxcb-devel vulkan-devel \
+       libopenssl-devel libzstd-devel alsa-devel libmpv2
+     ```
+   * **NixOS / Nix Flakes**: supported out of the box via [flake.nix](flake.nix):
+     ```sh
+     nix build        # Build the complete package
+     nix develop      # Enter a dev shell with Rust and all libraries
+     ```
+
+3. **Compile, test & run**:
+   ```sh
+   git clone https://github.com/HuynhBio/TinyTube.git
+   cd TinyTube
+   cargo build --release --locked
+   cargo test --release --locked
+   ./target/release/tinytube
+   ```
+   > **Linux tips**: Force a specific display backend via `TINYTUBE_BACKEND=x11 ./target/release/tinytube` or `TINYTUBE_BACKEND=wayland ./target/release/tinytube`. To install a desktop entry for the current user, place `target/release/tinytube`, `assets/logo.png` (renamed to `tinytube.png`), `packaging/linux/tinytube.desktop`, and `packaging/linux/install.sh` in the same folder and run `./install.sh`.
+
+#### Additional Build Options
+* **Build without On-Device Voice Search (`--no-default-features`)**: Omits `tinyasr` / `cpal` (smaller binary; on Linux `libasound2-dev` / `alsa-lib-devel` is not required):
+  ```sh
+  cargo build --release --locked --no-default-features
+  ```
+* **Optional runtime tools**: Install `yt-dlp` and `ffmpeg` (for downloads above 360p) or let TinyTube download them in **Settings → Downloads**. `deno` is optional (TinyTube includes a built-in QuickJS fallback for YouTube JS challenges).
 
 ---
 

@@ -115,32 +115,18 @@ Tải bản phát hành mới nhất tại trang **[GitHub Releases](https://git
 
 ### Linux
 
-Chọn định dạng phù hợp với bản phân phối của bạn:
-
-- **AppImage (`.AppImage`) — Khuyên dùng cho mọi distro**: Đã tích hợp sẵn `libmpv` và `FFmpeg 9.1` bên trong, chạy ngay không cần cài thêm gói hệ thống:
+- **Bản nén (`.7z`)**: Giải nén vào thư mục bất kỳ rồi chạy trực tiếp `./tinytube` (hoặc chạy `./install.sh` nếu có đi kèm để tạo lối tắt ứng dụng cho người dùng hiện tại, không cần quyền root):
   ```sh
-  chmod +x TinyTube-*.AppImage
-  ./TinyTube-*.AppImage
+  7z x TinyTube-*-linux-*.7z
+  cd TinyTube-*
+  chmod +x tinytube
+  ./tinytube
   ```
-- **Debian / Ubuntu (`.deb`)**:
-  ```sh
-  sudo apt install ./tinytube_*_amd64.deb
-  ```
-- **Fedora / openSUSE / RHEL (`.rpm`)**:
-  ```sh
-  sudo dnf install ./tinytube-*.x86_64.rpm
-  ```
-- **Bản nén (`.tar.gz`)**: Giải nén và chạy script cài đặt cho người dùng hiện tại (không cần quyền root):
-  ```sh
-  tar -xzf TinyTube-*-linux-x86_64.tar.gz
-  cd TinyTube-*-linux-x86_64
-  ./install.sh
-  # Để gỡ cài đặt: ./install.sh --uninstall
-  ```
-  > **Lưu ý cho bản `.tar.gz` / tự biên dịch trên Linux**: Cần có `libmpv` trên hệ thống để phát video:
-  > - Debian / Ubuntu: `sudo apt install libmpv2` *(Ubuntu 22.04: `libmpv1`)*
-  > - Fedora: `sudo dnf install mpv-libs`
-  > - Arch Linux: `sudo pacman -S mpv`
+- **Yêu cầu thư viện runtime**: Cần có `libmpv` trên hệ thống để phát video (và driver Vulkan như `mesa-vulkan-drivers` nếu hệ thống chưa có):
+  - **Debian / Ubuntu**: `sudo apt install libmpv2` *(Ubuntu 22.04: `libmpv1`)*
+  - **Fedora / RHEL**: `sudo dnf install mpv-libs`
+  - **Arch Linux / Manjaro**: `sudo pacman -S mpv`
+  - **openSUSE**: `sudo zypper install libmpv2`
 
 ### Chế độ di động (Portable)
 
@@ -279,39 +265,137 @@ Mọi phím tắt đều có thể xem, tìm kiếm và tùy chỉnh lại trong
 
 ## Biên dịch từ mã nguồn
 
-Yêu cầu **Rust 1.92+**.
+Yêu cầu chung: **Rust 1.92+** và **Git**.
 
-### Windows
-Chạy script tự động kiểm tra phụ thuộc (Rust 1.92+, MSVC Build Tools, Windows SDK, `libmpv-2.dll`) và biên dịch:
+### Cách 1: Dùng script tự động (khuyên dùng)
 
-```powershell
-git clone https://github.com/HuynhBio/TinyTube.git
-cd TinyTube
-.\tools\build-windows.ps1            # Kiểm tra phụ thuộc & build release
-.\tools\build-windows.ps1 -CheckOnly # Chỉ kiểm tra phụ thuộc
-.\tools\build-windows.ps1 -Package   # Build release + đóng gói ZIP / setup.exe
-```
+Hai script có sẵn sẽ tự kiểm tra đầy đủ phiên bản Rust, trình biên dịch, thư viện hệ thống, `libmpv` và gợi ý lệnh cài gói nếu thiếu:
 
-Hoặc chạy trực tiếp `cargo build --release` (`build.rs` tự động tìm hoặc tải sẵn `libmpv-2.dll`; script tự build bản tối giản < 10 MB tại `tools/mpv-minimal/build-libmpv-windows.sh`).
+* **Windows (PowerShell)**:
+  ```powershell
+  git clone https://github.com/HuynhBio/TinyTube.git
+  cd TinyTube
+  .\tools\build-windows.ps1                      # Kiểm tra phụ thuộc & build release
+  .\tools\build-windows.ps1 -CheckOnly           # Chỉ kiểm tra phụ thuộc
+  .\tools\build-windows.ps1 -NoVoiceSearch       # Bỏ tìm kiếm giọng nói (tinyasr/cpal)
+  .\tools\build-windows.ps1 -Test -Package       # Build, chạy test & đóng gói ZIP / setup.exe vào dist\
+  ```
 
-### Linux (Ubuntu / Debian / Fedora / Arch / openSUSE)
-Chạy script tự động kiểm tra đầy đủ thư viện hệ thống (`pkg-config`, Wayland/X11, Vulkan, OpenSSL, zstd, ALSA, `libmpv`) và gợi ý lệnh cài đặt theo distro nếu thiếu:
+* **Linux (Ubuntu / Debian / Fedora / Arch / openSUSE)**:
+  ```sh
+  git clone https://github.com/HuynhBio/TinyTube.git
+  cd TinyTube
+  chmod +x tools/build-linux.sh
+  ./tools/build-linux.sh                  # Kiểm tra phụ thuộc & build release
+  ./tools/build-linux.sh --check-only     # Chỉ kiểm tra phụ thuộc
+  ./tools/build-linux.sh --no-voice-search
+  ./tools/build-linux.sh --test --package # Build, chạy test & đóng gói .tar.gz vào dist/
+  ```
 
-```sh
-git clone https://github.com/HuynhBio/TinyTube.git
-cd TinyTube
-chmod +x tools/build-linux.sh
-./tools/build-linux.sh               # Kiểm tra phụ thuộc & build release
-./tools/build-linux.sh --check-only  # Chỉ kiểm tra phụ thuộc
-./tools/build-linux.sh --package     # Build release + đóng gói .tar.gz
-```
+---
 
-### Biên dịch không kèm tìm kiếm bằng giọng nói
-Để loại bỏ `tinyasr` / `cpal` (giảm kích thước file thực thi), thêm cờ `--no-default-features`:
+### Cách 2: Biên dịch thủ công hoàn toàn
 
-```powershell
-cargo build --release --no-default-features
-```
+#### Windows (thủ công)
+
+1. **Cài đặt công cụ bắt buộc**:
+   * **Rust 1.92+**: tải từ [rustup.rs](https://rustup.rs) hoặc `winget install Rustlang.Rustup` *(nếu đã cài, chạy `rustup update stable`)*.
+   * **Visual Studio Build Tools (C++ x64) & Windows 10/11 SDK**: cài workload **Desktop development with C++** (cần `cl.exe`, `link.exe` và `rc.exe` để nhúng icon/manifest qua `embed-resource`).
+   * **Git**: `winget install Git.Git`.
+
+2. **Tải mã nguồn & chuẩn bị `libmpv-2.dll`**:
+   ```powershell
+   git clone https://github.com/HuynhBio/TinyTube.git
+   cd TinyTube
+   ```
+   * Khi build, `build.rs` sẽ tự tìm `libmpv-2.dll` trong `third_party\mpv\`, `PATH` hoặc tự tải bản đã ghim SHA-256 rồi copy vào `target\release\`.
+   * Nếu muốn tự đặt `libmpv-2.dll` vào `third_party\mpv\` và tắt tự tải, đặt `$env:TINYTUBE_SKIP_DLL_FETCH = "1"`.
+   * Nếu muốn tự biên dịch bản `libmpv-2.dll` tối giản (< 10 MB, không phụ thuộc Vulkan/MinGW DLL) bằng MSYS2, chạy `bash tools/mpv-minimal/build-libmpv-windows.sh`.
+
+3. **Biên dịch, kiểm thử & chạy**:
+   ```powershell
+   cargo build --release --locked
+   cargo test --release --locked
+   .\target\release\tinytube.exe
+   ```
+
+4. **Đóng gói bộ cài `.exe` *(tùy chọn)***:
+   * Cài Inno Setup 6 (`winget install JRSoftware.InnoSetup`), sau đó chạy:
+   ```powershell
+   & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\tinytube.iss
+   ```
+
+#### Linux (thủ công)
+
+1. **Cài đặt Rust 1.92+**:
+   ```sh
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   # Hoặc nếu đã cài rustup:
+   rustup update stable
+   ```
+
+2. **Cài đặt toàn bộ thư viện phát triển & runtime theo bản phân phối**:
+   * **Ubuntu / Debian**:
+     ```sh
+     sudo apt-get update
+     sudo apt-get install -y \
+       build-essential pkg-config cmake clang git \
+       libfontconfig1-dev libfreetype-dev libwayland-dev \
+       libxkbcommon-dev libxkbcommon-x11-dev \
+       libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev \
+       libvulkan-dev libssl-dev libzstd-dev libasound2-dev \
+       libmpv2 mesa-vulkan-drivers
+     # Lưu ý: trên Ubuntu 22.04 thay `libmpv2` bằng `libmpv1`
+     ```
+   * **Fedora / RHEL**:
+     ```sh
+     sudo dnf install -y \
+       gcc gcc-c++ make pkgconf-pkg-config cmake clang git \
+       fontconfig-devel freetype-devel wayland-devel \
+       libxkbcommon-devel libxkbcommon-x11-devel \
+       libX11-devel libxcb-devel vulkan-loader-devel \
+       openssl-devel libzstd-devel alsa-lib-devel \
+       mpv-libs mesa-vulkan-drivers
+     ```
+   * **Arch Linux / Manjaro**:
+     ```sh
+     sudo pacman -S --needed \
+       base-devel pkgconf cmake clang git \
+       fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 \
+       libx11 libxcb vulkan-icd-loader openssl zstd alsa-lib \
+       mpv mesa
+     ```
+   * **openSUSE**:
+     ```sh
+     sudo zypper install -y \
+       gcc gcc-c++ make pkg-config cmake clang git \
+       fontconfig-devel freetype2-devel wayland-devel \
+       libxkbcommon-devel libxkbcommon-x11-devel \
+       libX11-devel libxcb-devel vulkan-devel \
+       libopenssl-devel libzstd-devel alsa-devel libmpv2
+     ```
+   * **NixOS / Nix Flakes**: hỗ trợ sẵn qua [flake.nix](flake.nix):
+     ```sh
+     nix build        # Biên dịch gói cài đặt hoàn chỉnh
+     nix develop      # Mở dev shell có sẵn Rust và toàn bộ thư viện
+     ```
+
+3. **Biên dịch, kiểm thử & chạy**:
+   ```sh
+   git clone https://github.com/HuynhBio/TinyTube.git
+   cd TinyTube
+   cargo build --release --locked
+   cargo test --release --locked
+   ./target/release/tinytube
+   ```
+   > **Mẹo trên Linux**: Bạn có thể ép backend hiển thị bằng `TINYTUBE_BACKEND=x11 ./target/release/tinytube` hoặc `TINYTUBE_BACKEND=wayland ./target/release/tinytube`. Để tạo lối tắt ứng dụng cho người dùng hiện tại, copy `target/release/tinytube`, `assets/logo.png` (đổi tên thành `tinytube.png`), `packaging/linux/tinytube.desktop` và `packaging/linux/install.sh` vào cùng thư mục rồi chạy `./install.sh`.
+
+#### Tùy chọn biên dịch bổ sung
+* **Không kèm tìm kiếm bằng giọng nói (`--no-default-features`)**: Loại bỏ `tinyasr` / `cpal` (giảm dung lượng file thực thi; trên Linux không cần cài `libasound2-dev` / `alsa-lib-devel`):
+  ```sh
+  cargo build --release --locked --no-default-features
+  ```
+* **Công cụ runtime tùy chọn**: Cài thêm `yt-dlp` và `ffmpeg` (để tải video trên 360p) hoặc để TinyTube tự tải trong **Cài đặt → Tải xuống**. `deno` là tùy chọn (TinyTube có sẵn QuickJS tích hợp để giải thử thách JS YouTube).
 
 ---
 
