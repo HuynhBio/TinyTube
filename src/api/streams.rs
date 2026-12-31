@@ -160,7 +160,7 @@ fn resolve_once(video_id: &str) -> Result<StreamInfo> {
     res
 }
 
-const VISION_HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(450);
+const VISION_HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(1200);
 
 enum HedgedResult<T> {
     Ok(T),
@@ -1098,7 +1098,11 @@ fn hls_variants(video_id: &str, master_url: &str, vod: bool) -> Result<(Vec<Stre
             }
         })?
     };
-    if vod && text.contains("#EXT-X-STREAM-INF:") {
+    // Master playlists (`#EXT-X-STREAM-INF:`) are immutable for the lifetime of a signed
+    // manifest URL (including live streams — only media playlists update every few seconds).
+    // Caching the master playlist lets the proxy serve it immediately and start parallel
+    // rendition/segment prefetch without a duplicate round-trip.
+    if text.contains("#EXT-X-STREAM-INF:") {
         crate::player::proxy::remember_vod_playlist(master_url, text.as_str().into());
     }
     crate::player::shorts_preload::remember_master(video_id, master_url, &text);

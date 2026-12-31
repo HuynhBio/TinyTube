@@ -191,7 +191,7 @@ struct Proxy {
     table: Mutex<StreamTable>,
 }
 
-const PROXY_WORKERS: usize = 16;
+const PROXY_WORKERS: usize = 32;
 const PROXY_STACK_SIZE: usize = 256 * 1024;
 const PROXY_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_QUEUED_CONNS: usize = 128;
@@ -595,7 +595,10 @@ fn rewrite_playlist(p: &Proxy, base: &str, text: &str, max_height: u32) -> Strin
     let mut next_is_playlist = false;
     for line in lines {
         let t = line.trim();
-        if t.is_empty() {
+        if t.is_empty()
+            || t.starts_with("#EXT-X-DATERANGE:")
+            || t.starts_with("#EXT-X-CUEPOINT:")
+        {
             continue;
         }
         if t.starts_with("#EXT-X-STREAM-INF") {
@@ -829,6 +832,21 @@ fn serve_pass(
     let content_type = hdr("content-type");
     let content_range = hdr("content-range");
     let length = hdr("content-length");
+    // Guard against upstream ignoring a non-zero Range request (e.g. YouTube HLS
+    // segment endpoints returning 200 OK from byte 0): never splice byte 0 onto
+    // a non-zero client offset, which would loop and corrupt the demuxer.
+    if range.is_some_and(|(a, _)| a > 0) && status == 200 {
+        let cr = length
+            .as_deref()
+            .and_then(|l| l.trim().parse::<u64>().ok())
+            .map_or_else(|| "bytes */*".to_string(), |t| format!("bytes */{t}"));
+        write!(
+            conn,
+            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: {cr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        conn.flush()?;
+        return Ok(false);
+    }
     let (head, parsed_len, chunked, keep_alive) = build_pass_response_head(
         status,
         content_type.as_deref(),
@@ -1329,7 +1347,10 @@ const OPENING_SEGMENTS: usize = 3;
 const OPENING_LIMIT: usize = 8 << 20;
 
 /// Starts fetching what mpv will ask for first when it opens `master_url`.
-pub(super) fn prefetch_opening(master_url: &str, max_height: u32, audio: Option<&str>, prefer_avc: bool, start: f64) {
+/// For live streams (`is_live = true`), fetches the initial rendition playlists and
+/// live-edge segments into the one-shot `OPENING` buffer without adding them to the
+/// persistent `PLAYLISTS` cache, so later playlist refreshes always fetch fresh updates.
+pub(super) fn prefetch_opening(master_url: &str, max_height: u32, audio: Option<&str>, prefer_avc: bool, start: f64, is_live: bool) {
     let generation = {
         let mut o = OPENING.lock();
         let o = o.get_or_insert_with(Opening::default);
@@ -1355,18 +1376,29 @@ pub(super) fn prefetch_opening(master_url: &str, max_height: u32, audio: Option<
     let cached_master = PLAYLISTS.lock().iter().find(|(key, _)| *key == master_url).map(|(_, t)| t.clone());
     let spawn_rendition = move |generation: u64, url: String, start: f64| {
         std::thread::spawn(move || {
-            // Reuse PLAYLISTS cache (e.g. audio playlist already fetched by hls_variants)
+            // Reuse PLAYLISTS cache for VOD (e.g. audio playlist already fetched by hls_variants)
             // instead of fetching the same audio playlist a second time (#711, #712).
-            // Use `cached_vod_playlist` so the PLAYLISTS mutex guard is dropped BEFORE
-            // `fetch_text` runs (which calls `remember_vod_playlist` and re-locks PLAYLISTS).
-            let text = cached_vod_playlist(&url).or_else(|| fetch_text(&url));
+            // Live media playlists are never read from or written to PLAYLISTS.
+            let text = if is_live {
+                fetch_text(&url)
+            } else {
+                cached_vod_playlist(&url).or_else(|| fetch_text(&url))
+            };
             finish(generation, &url, text.as_ref().map(|t| (Arc::<[u8]>::from(t.as_bytes()), Arc::from("application/vnd.apple.mpegurl"))));
             let Some(text) = text else { return };
             // byte-range playlists share one file: leave those to mpv
-            if text.contains("#EXT-X-BYTERANGE") || !text.lines().any(|l| l.trim() == "#EXT-X-ENDLIST") {
+            if text.contains("#EXT-X-BYTERANGE") {
                 return;
             }
-            for media in opening_media(&text, start).into_iter().filter_map(|u| playlist_url(&url, &u)) {
+            let has_endlist = text.lines().any(|l| l.trim() == "#EXT-X-ENDLIST");
+            let media_urls = if has_endlist {
+                opening_media(&text, start)
+            } else if is_live {
+                live_opening_media(&text)
+            } else {
+                return;
+            };
+            for media in media_urls.into_iter().filter_map(|u| playlist_url(&url, &u)) {
                 if !claim(generation, &media) {
                     continue;
                 }
@@ -1431,6 +1463,25 @@ fn opening_media(text: &str, start: f64) -> Vec<String> {
             }
         }
     }
+    out
+}
+
+/// The init section (if any) and the last `OPENING_SEGMENTS` live-edge segments
+/// of a live HLS media playlist — matching FFmpeg's default `live_start_index=-3`.
+fn live_opening_media(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut tail: VecDeque<&str> = VecDeque::with_capacity(OPENING_SEGMENTS + 1);
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("#EXT-X-MAP:") {
+            out.extend(hls_attr(line, "URI"));
+        } else if !line.is_empty() && !line.starts_with('#') {
+            if tail.len() == OPENING_SEGMENTS {
+                tail.pop_front();
+            }
+            tail.push_back(line);
+        }
+    }
+    out.extend(tail.into_iter().map(str::to_owned));
     out
 }
 
@@ -1918,7 +1969,7 @@ fn fetch_adaptive_opening_chunk(url: &str, known_len: Option<u64>) -> Option<Ada
 
 #[cfg(test)]
 mod opening_tests {
-    use super::opening_media;
+    use super::{live_opening_media, opening_media};
 
     const PLAYLIST: &str = "#EXTM3U
 #EXT-X-MAP:URI=\"init.mp4\"
@@ -1935,6 +1986,24 @@ s4.ts
 #EXT-X-ENDLIST
 ";
 
+    const LIVE_PLAYLIST: &str = "#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:5
+#EXT-X-MEDIA-SEQUENCE:3005
+#EXT-X-DATERANGE:CLASS=\"CUEPOINT-AD\",ID=\"1\"
+#EXT-X-CUEPOINT:TYPE=AD
+#EXTINF:5.0,
+sq3005.ts
+#EXTINF:5.0,
+sq3006.ts
+#EXTINF:5.0,
+sq3007.ts
+#EXTINF:5.0,
+sq3008.ts
+#EXTINF:5.0,
+sq3009.ts
+";
+
     #[test]
     fn from_the_start_takes_the_init_and_first_segments() {
         assert_eq!(opening_media(PLAYLIST, 0.0), ["init.mp4", "s0.ts", "s1.ts", "s2.ts"]);
@@ -1943,6 +2012,59 @@ s4.ts
     #[test]
     fn resuming_takes_the_first_segment_and_the_ones_at_the_position() {
         assert_eq!(opening_media(PLAYLIST, 12.0), ["init.mp4", "s0.ts", "s2.ts", "s3.ts", "s4.ts"]);
+    }
+
+    #[test]
+    fn live_opening_takes_last_three_live_edge_segments() {
+        assert_eq!(live_opening_media(LIVE_PLAYLIST), ["sq3007.ts", "sq3008.ts", "sq3009.ts"]);
+    }
+
+    #[test]
+    fn rewrite_playlist_strips_ad_cuepoint_tags() {
+        let p = super::Proxy {
+            port: 12345,
+            token: "tok".into(),
+            table: super::Mutex::new(super::StreamTable::default()),
+        };
+        let out = super::rewrite_playlist(&p, "https://example.com/live/index.m3u8", LIVE_PLAYLIST, 0);
+        assert!(!out.contains("#EXT-X-DATERANGE:"), "{out}");
+        assert!(!out.contains("#EXT-X-CUEPOINT:"), "{out}");
+        assert!(out.contains("#EXT-X-MEDIA-SEQUENCE:3005"), "{out}");
+        assert_eq!(out.matches("/p/").count(), 5);
+    }
+
+    #[test]
+    fn serve_pass_rejects_nonzero_range_when_upstream_ignores_range() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_addr = upstream.local_addr().unwrap();
+        let up_thread = std::thread::spawn(move || {
+            let (mut s, _) = upstream.accept().unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = s.read(&mut req_buf);
+            // Simulate YouTube HLS segment endpoint ignoring Range and returning 200 OK chunked.
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nabcd\r\n0\r\n\r\n",
+            );
+        });
+
+        let client_side = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cs_addr = client_side.local_addr().unwrap();
+        let up_url = format!("http://{up_addr}/seg.ts");
+        let server_thread = std::thread::spawn(move || {
+            let (mut conn, _) = client_side.accept().unwrap();
+            super::serve_pass(&mut conn, &up_url, Some((4, None)), false, true)
+        });
+
+        let mut client = TcpStream::connect(cs_addr).unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 416 Range Not Satisfiable"), "got: {resp}");
+        assert!(!resp.contains("abcd"), "must not splice byte 0 onto non-zero range: {resp}");
+        let _ = server_thread.join().unwrap();
+        up_thread.join().unwrap();
     }
 }
 

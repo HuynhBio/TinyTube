@@ -785,8 +785,13 @@ impl Player {
             ("demuxer-max-back-bytes", BACK_CACHE_SIZE),
             ("demuxer-readahead-secs", "40"),
             ("network-timeout", "20"),
-            ("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
-            ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
+            // Never set `reconnect_streamed=1`: YouTube HLS segments are served with
+            // chunked transfer encoding (no Content-Length), and FFmpeg treats normal
+            // chunked EOF as a disconnect under `reconnect_streamed=1`, re-requesting
+            // the same segment in an infinite loop until the demuxer queue overflows
+            // and drops live audio permanently. Upstream retries live in `player::proxy`.
+            ("demuxer-lavf-o", "reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
+            ("stream-lavf-o", "reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
             ("user-agent", ua),
             ("volume", &vol),
             ("volume-max", "150"),
@@ -2311,8 +2316,8 @@ impl Player {
             Some(streams::PlaybackStream::Hls(url)) if info.hls_only || is_short => {
                 let audio = streams::hls_audio_choice(&info, self.audio_track.as_deref());
                 let source = super::proxy::playback_hls(url, self.quality, audio.as_deref(), self.recovering_picture);
-                if !is_short && !info.is_live && source != url {
-                    super::proxy::prefetch_opening(url, self.quality, audio.as_deref(), self.recovering_picture, start.unwrap_or(0.0));
+                if !is_short && source != url {
+                    super::proxy::prefetch_opening(url, self.quality, audio.as_deref(), self.recovering_picture, start.unwrap_or(0.0), info.is_live);
                 }
                 if is_short && !self.recovering_picture && source != url && start.unwrap_or(0.0) == 0.0 {
                     opening = super::shorts_preload::hls_opening_seconds(
@@ -2328,7 +2333,11 @@ impl Player {
                 // Route live HLS through the local proxy so quality selection, retries,
                 // and SOCKS proxies work reliably (#442, #330).
                 let audio = streams::hls_audio_choice(&info, self.audio_track.as_deref());
-                Some(super::proxy::local_hls(url, self.quality, audio.as_deref()))
+                let source = super::proxy::local_hls(url, self.quality, audio.as_deref());
+                if source != url {
+                    super::proxy::prefetch_opening(url, self.quality, audio.as_deref(), false, start.unwrap_or(0.0), info.is_live);
+                }
+                Some(source)
             }
             Some(streams::PlaybackStream::Muxed(m)) => {
                 // Always through the local proxy: it turns mpv's open-ended Range
@@ -2368,12 +2377,18 @@ impl Player {
         let mut opts = vec![format!("speed={}", self.speed)];
         if self.recovering_picture {
             opts.push("hwdec=no".into());
-        } else if info.hls_only && !info.is_live {
+        } else if info.is_live {
+            // Live HLS MPEG-TS/fMP4 carries H.264/AAC headers at the start of the
+            // live-edge segments; cap lavf probing so live playback opens promptly
+            // instead of burning FFmpeg's 5s / 5MB default probe budget.
+            opts.push("demuxer-lavf-analyzeduration=0.5".into());
+            opts.push("demuxer-lavf-probesize=262144".into());
+        } else if info.hls_only {
             // The proxy already selects one HLS rendition. Limit how much of its
             // opening segments libavformat reads before it can start or resume.
             opts.push("demuxer-lavf-analyzeduration=0.2".into());
             opts.push("demuxer-lavf-probesize=65536".into());
-        } else if !info.is_live {
+        } else {
             // Adaptive DASH (fMP4/WebM) and muxed MP4 carry full codec headers in
             // their init segment; cap lavf probing so EDL dual-stream open starts promptly.
             opts.push("demuxer-lavf-analyzeduration=0.2".into());
@@ -4319,8 +4334,8 @@ mod media_title_tests {
             ("ytdl", "no"),
             ("terminal", "no"),
             ("cache", "yes"),
-            ("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
-            ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
+            ("demuxer-lavf-o", "reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
+            ("stream-lavf-o", "reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
             ("audio-device", "auto"),
             ("audio-fallback-to-null", "yes"),
             ("audio-pitch-correction", "yes"),
