@@ -282,26 +282,28 @@ All shortcuts can be searched and customized in **Settings → Shortcuts** (`Ctr
 Requires **Rust 1.92+**.
 
 ### Windows
-`build.rs` automatically locates or downloads `libmpv-2.dll` (see `assets/licenses/` and `tools/mpv-minimal/build-libmpv-windows.sh` for building the minimal standalone DLL under 10 MB):
+Run the build script to automatically verify dependencies (Rust 1.92+, MSVC Build Tools, Windows SDK, `libmpv-2.dll`) and compile:
 
 ```powershell
 git clone https://github.com/HuynhBio/TinyTube.git
 cd TinyTube
-cargo build --release
+.\tools\build-windows.ps1            # Check dependencies & build release
+.\tools\build-windows.ps1 -CheckOnly # Check dependencies only
+.\tools\build-windows.ps1 -Package   # Build release + package portable ZIP / setup.exe
 ```
 
-### Linux (Ubuntu / Debian)
-Install the build dependencies first (full list in [`.github/workflows/linux.yml`](.github/workflows/linux.yml)):
+Or run `cargo build --release` directly (`build.rs` automatically locates or downloads `libmpv-2.dll`; see `tools/mpv-minimal/build-libmpv-windows.sh` for building the minimal < 10 MB DLL).
+
+### Linux (Ubuntu / Debian / Fedora / Arch / openSUSE)
+Run the build script to automatically verify all required system libraries (`pkg-config`, Wayland/X11, Vulkan, OpenSSL, zstd, ALSA, `libmpv`) and print the exact install command for your distro if anything is missing:
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y build-essential pkg-config cmake clang \
-  libfontconfig1-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-  libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libvulkan-dev libssl-dev libzstd-dev
-
 git clone https://github.com/HuynhBio/TinyTube.git
 cd TinyTube
-cargo build --release
+chmod +x tools/build-linux.sh
+./tools/build-linux.sh               # Check dependencies & build release
+./tools/build-linux.sh --check-only  # Check dependencies only
+./tools/build-linux.sh --package     # Build release + package .tar.gz
 ```
 
 ### Build without On-Device Voice Search

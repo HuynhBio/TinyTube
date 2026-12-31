@@ -282,26 +282,28 @@ Mọi phím tắt đều có thể xem, tìm kiếm và tùy chỉnh lại trong
 Yêu cầu **Rust 1.92+**.
 
 ### Windows
-`build.rs` sẽ tự động tìm hoặc tải sẵn `libmpv-2.dll` (giấy phép đi kèm trong `assets/licenses/`, script tự build bản tối giản < 10 MB tại `tools/mpv-minimal/build-libmpv-windows.sh`):
+Chạy script tự động kiểm tra phụ thuộc (Rust 1.92+, MSVC Build Tools, Windows SDK, `libmpv-2.dll`) và biên dịch:
 
 ```powershell
 git clone https://github.com/HuynhBio/TinyTube.git
 cd TinyTube
-cargo build --release
+.\tools\build-windows.ps1            # Kiểm tra phụ thuộc & build release
+.\tools\build-windows.ps1 -CheckOnly # Chỉ kiểm tra phụ thuộc
+.\tools\build-windows.ps1 -Package   # Build release + đóng gói ZIP / setup.exe
 ```
 
-### Linux (Ubuntu / Debian)
-Cài đặt các thư viện phát triển trước khi biên dịch (tham khảo đầy đủ tại [`.github/workflows/linux.yml`](.github/workflows/linux.yml)):
+Hoặc chạy trực tiếp `cargo build --release` (`build.rs` tự động tìm hoặc tải sẵn `libmpv-2.dll`; script tự build bản tối giản < 10 MB tại `tools/mpv-minimal/build-libmpv-windows.sh`).
+
+### Linux (Ubuntu / Debian / Fedora / Arch / openSUSE)
+Chạy script tự động kiểm tra đầy đủ thư viện hệ thống (`pkg-config`, Wayland/X11, Vulkan, OpenSSL, zstd, ALSA, `libmpv`) và gợi ý lệnh cài đặt theo distro nếu thiếu:
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y build-essential pkg-config cmake clang \
-  libfontconfig1-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-  libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libvulkan-dev libssl-dev libzstd-dev
-
 git clone https://github.com/HuynhBio/TinyTube.git
 cd TinyTube
-cargo build --release
+chmod +x tools/build-linux.sh
+./tools/build-linux.sh               # Kiểm tra phụ thuộc & build release
+./tools/build-linux.sh --check-only  # Chỉ kiểm tra phụ thuộc
+./tools/build-linux.sh --package     # Build release + đóng gói .tar.gz
 ```
 
 ### Biên dịch không kèm tìm kiếm bằng giọng nói
