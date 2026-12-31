@@ -4,7 +4,7 @@
 // @version      1.0.0
 // @description  Adds an "Open in TinyTube" button to YouTube, so videos, Shorts, channels and playlists open in the TinyTube desktop app (no ads, SponsorBlock, DeArrow, Return YouTube Dislike) and continue from where you were.
 // @author       TinyTube
-// @license      MIT
+// @license      GPL-3.0-or-later
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
 // @match        https://music.youtube.com/*

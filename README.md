@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6" alt="Windows và Linux">
   <img src="https://img.shields.io/badge/built%20with-Rust-B7410E" alt="Rust">
   <img src="https://img.shields.io/badge/version-0.1.0-5B5FC7" alt="0.1.0">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="Giấy phép MIT">
+  <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="Giấy phép GPL-3.0-or-later">
 </p>
 
 <p align="center">
@@ -305,7 +305,7 @@ cargo build --release
 ```
 
 ### Biên dịch không kèm tìm kiếm bằng giọng nói
-Để loại bỏ `tinyasr` / `cpal` (giảm kích thước file thực thi và bỏ phụ thuộc GPL của `tinyasr`), thêm cờ `--no-default-features`:
+Để loại bỏ `tinyasr` / `cpal` (giảm kích thước file thực thi), thêm cờ `--no-default-features`:
 
 ```powershell
 cargo build --release --no-default-features
@@ -315,9 +315,8 @@ cargo build --release --no-default-features
 
 ## Giấy phép & Đóng góp
 
-- **Mã nguồn TinyTube**: [MIT](LICENSE)
-- **Bản biên dịch mặc định**: Tuân theo **GNU GPL v3.0 trở lên** do liên kết tĩnh [tinyasr](assets/licenses/tinyasr-LICENSE.txt) (`GPL-3.0-or-later`, có thể loại bỏ bằng `--no-default-features`) và đi kèm [libmpv](assets/licenses/libmpv-LICENSE.txt) (`GPLv3` trên Windows).
-- **Giấy phép bên thứ ba**: Xem chi tiết tại [assets/licenses/THIRD_PARTY_LICENSES.md](assets/licenses/THIRD_PARTY_LICENSES.md).
+- **TinyTube**: Phát hành theo **[GNU General Public License v3.0 trở lên (GPL-3.0-or-later)](LICENSE)**.
+- **Bản quyền mã nguồn gốc & bên thứ ba**: Xem thông báo MIT gốc và danh sách giấy phép các thành phần tích hợp (`tinyasr`, `libmpv`, `GPUI`,...) tại [assets/licenses/THIRD_PARTY_LICENSES.md](assets/licenses/THIRD_PARTY_LICENSES.md).
 - **Đóng góp**: Mọi báo lỗi, góp ý tính năng và Pull Request đều được hoan nghênh — xem [CONTRIBUTING.md](CONTRIBUTING.md).
 
 *Dự án độc lập, không liên kết với YouTube hay Google.*

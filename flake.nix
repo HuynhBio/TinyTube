@@ -87,7 +87,7 @@
           meta = with pkgs.lib; {
             description = manifest.description;
             homepage = "https://github.com/HuynhBio/TinyTube";
-            license = licenses.mit;
+            license = licenses.gpl3Plus;
             platforms = platforms.linux;
             mainProgram = "tinytube";
           };

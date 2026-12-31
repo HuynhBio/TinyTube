@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.huynhbio.TinyTube</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <name>TinyTube</name>
   <summary>A fast native YouTube client without ads</summary>
   <description>
@@ -22,10 +22,10 @@
   <url type="bugtracker">https://github.com/HuynhBio/TinyTube/issues</url>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/HuynhBio/TinyTube/main/docs/screenshots/home.png</image>
+      <image>https://raw.githubusercontent.com/HuynhBio/TinyTube/main/docs/screenshots/obsidian.png</image>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/HuynhBio/TinyTube/main/docs/screenshots/live.png</image>
+      <image>https://raw.githubusercontent.com/HuynhBio/TinyTube/main/docs/screenshots/tiling.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1" />

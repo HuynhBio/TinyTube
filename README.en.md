@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6" alt="Windows and Linux">
   <img src="https://img.shields.io/badge/built%20with-Rust-B7410E" alt="Rust">
   <img src="https://img.shields.io/badge/version-0.1.0-5B5FC7" alt="0.1.0">
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+  <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later license">
 </p>
 
 <p align="center">
@@ -305,7 +305,7 @@ cargo build --release
 ```
 
 ### Build without On-Device Voice Search
-To omit `tinyasr` / `cpal` (smaller binary and no GPL dependency from `tinyasr`), pass `--no-default-features`:
+To omit `tinyasr` / `cpal` (smaller binary size), pass `--no-default-features`:
 
 ```powershell
 cargo build --release --no-default-features
@@ -315,9 +315,9 @@ cargo build --release --no-default-features
 
 ## License & Contributing
 
-- **Source code**: [MIT](LICENSE)
-- **Default prebuilt binaries**: Subject to **GNU GPL v3.0 or later** due to statically linked [tinyasr](assets/licenses/tinyasr-LICENSE.txt) (`GPL-3.0-or-later`, omit with `--no-default-features`) and bundled [libmpv](assets/licenses/libmpv-LICENSE.txt) (`GPLv3` on Windows).
-- **Third-party notices**: See [assets/licenses/THIRD_PARTY_LICENSES.md](assets/licenses/THIRD_PARTY_LICENSES.md).
+- **TinyTube**: Licensed under the **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)**.
+- **Upstream & Third-Party Notices**: See the preserved upstream MIT notice and bundled component licenses (`tinyasr`, `libmpv`, `GPUI`, etc.) in [assets/licenses/THIRD_PARTY_LICENSES.md](assets/licenses/THIRD_PARTY_LICENSES.md).
 - **Contributing**: Bug reports, feature requests, and Pull Requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 *Independent project, not affiliated with YouTube or Google.*
+

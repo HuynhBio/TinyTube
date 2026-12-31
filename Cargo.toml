@@ -3,7 +3,7 @@ name = "tinytube"
 version = "0.1.0"
 edition = "2024"
 description = "A YouTube desktop client in Rust + GPUI with SponsorBlock, DeArrow, RYD, local subscriptions & more"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [features]
 default = ["voice-search"]

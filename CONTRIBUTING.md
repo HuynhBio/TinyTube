@@ -64,4 +64,4 @@ the *Stats for nerds* panel (*Shift+I*) help a lot.
 ## License
 
 By contributing, you agree that your contribution is licensed under the
-project's [MIT License](LICENSE).
+project's [GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE).
