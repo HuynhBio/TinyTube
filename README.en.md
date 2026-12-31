@@ -6,7 +6,7 @@
 
 <p align="center">
   A fast, ad-free, privacy-respecting native YouTube desktop client for <b>Windows</b> and <b>Linux</b>.<br>
-  Built with Rust, <a href="https://www.gpui.rs">GPUI</a>, and <a href="https://mpv.io">libmpv</a>.
+  Built with Rust, <a href="https://www.gpui.rs">GPUI</a>, and <a href="https://mpv.io">libmpv</a> — forked from <b>Stream Tube Desktop v1.0.7</b>.
 </p>
 
 <p align="center">
@@ -110,8 +110,7 @@ Download the latest release from the **[GitHub Releases](https://github.com/Huyn
 
 ### Windows
 
-- **Installer (`.exe`)**: Download and run `TinyTube-*-setup.exe` for Start Menu integration and `tinytube://` protocol registration.
-- **Archive (`.zip`)**: Extract anywhere and run `tinytube.exe` (`libmpv-2.dll` is bundled; no extra dependencies needed).
+- **Archive (`.7z`)**: Extract anywhere (using 7-Zip, WinRAR, or Windows Explorer) and run `tinytube.exe` (`libmpv-2.dll` is bundled; no extra dependencies needed).
 
 ### Linux
 
@@ -401,7 +400,7 @@ The provided scripts automatically verify the Rust version, compiler toolchain, 
 
 ## License & Contributing
 
-- **TinyTube**: Licensed under the **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)**.
+- **TinyTube**: Forked from **Stream Tube Desktop v1.0.7**, licensed under the **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)**.
 - **Upstream & Third-Party Notices**: See the preserved upstream MIT notice and bundled component licenses (`tinyasr`, `libmpv`, `GPUI`, etc.) in [assets/licenses/THIRD_PARTY_LICENSES.md](assets/licenses/THIRD_PARTY_LICENSES.md).
 - **Contributing**: Bug reports, feature requests, and Pull Requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 

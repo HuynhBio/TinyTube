@@ -6,7 +6,7 @@
 
 <p align="center">
   Ứng dụng YouTube gốc (native) siêu nhanh, không quảng cáo và tôn trọng quyền riêng tư cho <b>Windows</b> và <b>Linux</b>.<br>
-  Xây dựng bằng Rust, <a href="https://www.gpui.rs">GPUI</a> và <a href="https://mpv.io">libmpv</a>.
+  Xây dựng bằng Rust, <a href="https://www.gpui.rs">GPUI</a> và <a href="https://mpv.io">libmpv</a> — nhánh tách ra phát triển từ <b>Stream Tube Desktop v1.0.7</b>.
 </p>
 
 <p align="center">
@@ -110,8 +110,7 @@ Tải bản phát hành mới nhất tại trang **[GitHub Releases](https://git
 
 ### Windows
 
-- **Bộ cài đặt (`.exe`)**: Tải file `TinyTube-*-setup.exe` và chạy để cài đặt tự động kèm biểu tượng Start Menu và giao thức `tinytube://`.
-- **Bản nén (`.zip`)**: Giải nén vào thư mục bất kỳ và chạy `tinytube.exe` (đã đóng gói sẵn `libmpv-2.dll`, không cần cài thêm thư viện).
+- **Bản nén (`.7z`)**: Giải nén vào thư mục bất kỳ (bằng 7-Zip, WinRAR hoặc Windows Explorer) và chạy `tinytube.exe` (đã đóng gói sẵn `libmpv-2.dll`, không cần cài thêm thư viện).
 
 ### Linux
 
@@ -401,7 +400,7 @@ Hai script có sẵn sẽ tự kiểm tra đầy đủ phiên bản Rust, trình
 
 ## Giấy phép & Đóng góp
 
-- **TinyTube**: Phát hành theo **[GNU General Public License v3.0 trở lên (GPL-3.0-or-later)](LICENSE)**.
+- **TinyTube**: Nhánh tách ra phát triển từ **Stream Tube Desktop v1.0.7**, phát hành theo **[GNU General Public License v3.0 trở lên (GPL-3.0-or-later)](LICENSE)**.
 - **Bản quyền mã nguồn gốc & bên thứ ba**: Xem thông báo MIT gốc và danh sách giấy phép các thành phần tích hợp (`tinyasr`, `libmpv`, `GPUI`,...) tại [assets/licenses/THIRD_PARTY_LICENSES.md](assets/licenses/THIRD_PARTY_LICENSES.md).
 - **Đóng góp**: Mọi báo lỗi, góp ý tính năng và Pull Request đều được hoan nghênh — xem [CONTRIBUTING.md](CONTRIBUTING.md).
 
