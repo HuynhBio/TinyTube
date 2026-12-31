@@ -1,0 +1,323 @@
+<p align="center">
+  <img src="assets/logo.png" alt="TinyTube" width="110">
+</p>
+
+<h1 align="center">TinyTube</h1>
+
+<p align="center">
+  A fast, ad-free, privacy-respecting native YouTube desktop client for <b>Windows</b> and <b>Linux</b>.<br>
+  Built with Rust, <a href="https://www.gpui.rs">GPUI</a>, and <a href="https://mpv.io">libmpv</a>.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6" alt="Windows and Linux">
+  <img src="https://img.shields.io/badge/built%20with-Rust-B7410E" alt="Rust">
+  <img src="https://img.shields.io/badge/version-0.1.0-5B5FC7" alt="0.1.0">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+</p>
+
+<p align="center">
+  <a href="README.md">Tiếng Việt</a> · <b>English</b>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/obsidian.png" alt="TinyTube — Obsidian UI Style" width="880">
+</p>
+
+---
+
+## Table of Contents
+
+- [5 UI Styles](#5-ui-styles)
+- [Highlights](#highlights)
+- [Installation](#installation)
+  - [Windows](#windows)
+  - [Linux](#linux)
+  - [Portable Mode](#portable-mode)
+  - [Browser Userscript](#browser-userscript)
+- [User Guide](#user-guide)
+  - [Sign-In, Local Mode & Privacy](#sign-in-local-mode--privacy)
+  - [Tabs, Multi-Window & Incognito](#tabs-multi-window--incognito)
+  - [On-Device Voice Search](#on-device-voice-search)
+  - [Offline Viewing & Downloads](#offline-viewing--downloads)
+  - [UI Customization & Themes](#ui-customization--themes)
+  - [Data Locations & Backup](#data-locations--backup)
+- [Default Keyboard Shortcuts](#default-keyboard-shortcuts)
+- [Build from Source](#build-from-source)
+- [License & Contributing](#license--contributing)
+
+---
+
+## 5 UI Styles
+
+TinyTube ships with **5 distinct layout styles**, switchable instantly in **Settings → Appearance** with no restart required:
+
+| Style | Description | Preview |
+| :--- | :--- | :---: |
+| **Obsidian** *(Default)* | Clean, sharp dark slate interface with a balanced 5-column grid and borderless video cards. | <img src="docs/screenshots/obsidian.png" alt="Obsidian style" width="460"> |
+| **Cinema** | Theater-focused deep dark canvas with a compact icon sidebar rail and large 4-column thumbnails. | <img src="docs/screenshots/cinema.png" alt="Cinema style" width="460"> |
+| **Bento** | Modern floating rounded containers with clear separation between the sidebar and content surface. | <img src="docs/screenshots/bento.png" alt="Bento style" width="460"> |
+| **Tiling** | High-density 6-column grid paired with a bottom status bar displaying network status, free offline space, and quick shortcuts. | <img src="docs/screenshots/tiling.png" alt="Tiling style" width="460"> |
+| **Editorial** | Warm dark magazine-inspired palette crafted for comfortable long browsing sessions. | <img src="docs/screenshots/editorial.png" alt="Editorial style" width="460"> |
+
+---
+
+## Highlights
+
+### Ad-Free & Privacy-First
+- **Zero ads & distractions**: No pre-roll, mid-roll, or promoted ads.
+- **Built-in community enhancements**: **SponsorBlock** (auto-skip sponsors/intros/outros), **DeArrow** (anti-clickbait titles & thumbnails), **Return YouTube Dislike**, automatic **AI video labeling**, and granular content filters.
+- **Strict privacy**: Works completely without a Google account; signing out automatically wipes all account data, synced subscriptions, watch history, and caches.
+
+### Native libmpv Playback & Multi-Client Engine
+- **Up to 4K with hardware decoding**: Codec preference (`AV1`, `VP9`, `H.264`) with smart **Enhanced bitrate** applied only when a genuine Premium stream is present.
+- **Resilient multi-client resolution**: Supports `Auto`, `TV`, `visionOS`, `Android VR`, and `yt-dlp` with automatic fallback to `yt-dlp` and **parallel opening prefetch** for both HLS and Adaptive DASH EDL streams.
+- **Power-user player controls**: YouTube-style top title & channel overlay, custom subtitle styling, chapters, ultrawide aspect ratios, video rotation, A-B repeat, frame stepping, **Audio-only / Music mode**, auto-detected external player picker (VLC, mpv, MPC-HC/BE, PotPlayer, Celluloid, Haruna, etc.), and **smart auto-pause** when minimized or covered by another window (split-screen & Music-mode aware on Windows and Linux).
+
+### Picture-in-Picture (PiP), Miniplayer & Multi-Window
+- **Multi-monitor PiP**: Resizable from all 4 edges & corners, always opening at the bottom-right corner of the active TinyTube window's monitor and restoring the exact Watch/Shorts state on expand.
+- **Auto miniplayer on scroll**: Automatically docks a floating miniplayer when scrolling down to comments on watch pages (enabled by default, toggleable in Settings).
+- **Browser-style tabs & multi-window**: Drag-and-drop tab tear-off and merge across windows, ordered background tabs (middle-click / `Ctrl+Click`), **Incognito tabs**, quick YouTube link opener (`Ctrl+O`), session restore on startup, and independent multi-tab playback.
+
+### On-Device Voice Search (TinyASR)
+- Private, **100% local speech-to-text** right in the search bar (no cloud speech API) with an 80 Hz high-pass filter, noise-gated Soft AGC, and two-tier decoding (`beam = 1` live preview → `beam = 4` full-context finalization).
+- **Bilingual auto-detection** via `tinylid` (~4.4 MB), 1-click language switcher pills (`VI` / `EN`, etc.), live clickable **YouTube Suggest** chips while speaking, automatic playback muting while listening, and idle RAM eviction.
+
+### Live Streams, Premieres & Shorts
+- **Live & Premieres**: Always joins at the **live edge** with a prominent `LIVE` jump badge, HLS quality picker, live chat, upcoming waiting slates (local timezone), and **real-time concurrent viewer counts** across thumbnails, player, miniplayer, and PiP.
+- **Shorts**: Vertical player with quick **Auto-scroll** toggle and optional upload date & view count display.
+
+### Smart Channel Management
+- Local or Google-synced subscriptions with pinned **Favorite channels**.
+- Automatic categorization into dedicated tabs: **Live** (including active Premieres), **Scheduled live** (sorted by shortest wait time, hiding overdue events), **New videos**, **Inactive channels** (including Shorts), and **Deleted / Terminated channels** with bulk unsubscribe.
+
+### Built-In Free Translation & Music Recognition
+- **Free translation**: Google Translate & Microsoft/Bing (auto fallback) with customizable source language, quick top-bar language switcher (16 app languages + *Other languages*), **real-time video subtitle translation** (with bilingual mode), **live chat**, **comments**, **descriptions**, and **highlighted text**.
+- **Keyless music recognition**: YouTube Content ID *Music in this video* plus pure-Rust **Shazam v2** acoustic fingerprinting right from the player bar.
+
+### Offline Viewing, Downloads & Performance
+- **Dedicated Offline videos library**: Enabled by default at 720p with automatic offline mode when disconnected, native folder pickers, and a **disk usage dashboard** (GB/% & Bar/Pie charts) with customizable warning and lock limits.
+- **Multi-track downloads**: Download high-resolution video, audio tracks, and subtitles via `yt-dlp` and `FFmpeg`.
+- **Native speed & smooth animations**: Deferred post-window background init, non-blocking cached SQLite reads, virtualized dynamic lists, `mimalloc`, and GPU-smooth cross-platform animations on Windows, Wayland & X11 (4 presets: **Standard**, **Fluid**, **Minimal**, **Off**).
+- **16 synced languages**: Vietnamese (`vi`, default), `en`, `ar`, `az`, `de`, `es-419`, `fr`, `ja`, `kk`, `pl`, `pt`, `ru`, `tr`, `uk`, `zh-CN`, `zh-TW`.
+- **Hardened security**: No background self-updater; pinned YouTube JS challenge solver (`yt-dlp/ejs 0.9+`) verified via SHA-256 and executed sandboxed (zero-permission Deno with automatic fallback to built-in QuickJS).
+
+---
+
+## Installation
+
+Download the latest release from the **[GitHub Releases](https://github.com/HuynhBio/TinyTube/releases)** page.
+
+### Windows
+
+- **Installer (`.exe`)**: Download and run `TinyTube-*-setup.exe` for Start Menu integration and `tinytube://` protocol registration.
+- **Archive (`.zip`)**: Extract anywhere and run `tinytube.exe` (`libmpv-2.dll` is bundled; no extra dependencies needed).
+
+### Linux
+
+Choose the package format for your distribution:
+
+- **AppImage (`.AppImage`) — Recommended for any distro**: Bundles `libmpv` and `FFmpeg 9.1`, works out of the box with zero system dependencies:
+  ```sh
+  chmod +x TinyTube-*.AppImage
+  ./TinyTube-*.AppImage
+  ```
+- **Debian / Ubuntu (`.deb`)**:
+  ```sh
+  sudo apt install ./tinytube_*_amd64.deb
+  ```
+- **Fedora / openSUSE / RHEL (`.rpm`)**:
+  ```sh
+  sudo dnf install ./tinytube-*.x86_64.rpm
+  ```
+- **Tarball (`.tar.gz`)**: Extract and run the per-user installer (no root required):
+  ```sh
+  tar -xzf TinyTube-*-linux-x86_64.tar.gz
+  cd TinyTube-*-linux-x86_64
+  ./install.sh
+  # To uninstall: ./install.sh --uninstall
+  ```
+  > **Note for `.tar.gz` / source builds on Linux**: `libmpv` is required at runtime for playback:
+  > - Debian / Ubuntu: `sudo apt install libmpv2` *(Ubuntu 22.04: `libmpv1`)*
+  > - Fedora: `sudo dnf install mpv-libs`
+  > - Arch Linux: `sudo pacman -S mpv`
+
+### Portable Mode
+
+Create an empty file named `tinytube.portable` next to the executable (`tinytube.exe` or `tinytube`):
+
+```powershell
+# Windows (PowerShell)
+New-Item -ItemType File -Path .\tinytube.portable
+```
+```sh
+# Linux
+touch ./tinytube.portable
+```
+
+All config/database files (`config/`), voice search models (`tinyasr/`), tools (`yt-dlp/`, `ffmpeg/`), and offline videos (`offline/`) stay self-contained inside the executable folder. Delete `tinytube.portable` to return to normal mode.
+
+### Browser Userscript
+
+TinyTube includes a companion userscript at [`userscript/tinytube.user.js`](userscript/tinytube.user.js) for Tampermonkey / Violentmonkey:
+
+1. Install **Tampermonkey** or **Violentmonkey** in your browser.
+2. Open [`tinytube.user.js`](https://raw.githubusercontent.com/HuynhBio/TinyTube/main/userscript/tinytube.user.js) to install it.
+3. On any YouTube video, Short, channel, or playlist page, click **Open in TinyTube** to hand it off directly to the desktop app **at your current playback timestamp** (via `tinytube://`).
+
+---
+
+## User Guide
+
+### Sign-In, Local Mode & Privacy
+- TinyTube works **out of the box without signing in**: subscriptions, watch history, Watch Later, and playlists are stored locally in SQLite.
+- To sync your YouTube subscriptions and history, click **Sign in** at the top-right corner.
+- Signing out immediately wipes all account data, synced subscriptions, history, and caches for clean privacy.
+
+### Tabs, Multi-Window & Incognito
+- **Background tabs**: **Middle-click** or **`Ctrl+Click`** any video/channel to open it in a background tab in sequential order.
+- **Tear-off & merge windows**: Drag any tab out to spawn a new window, or drop it onto another window's tab bar to merge.
+- **Incognito tabs (`Ctrl+Shift+N`)**: Watch and search without recording anything to history.
+- **Quick link opener (`Ctrl+O`)**: Paste any YouTube URL (video, Shorts, live stream, channel, playlist) into the dialog or directly into the search bar.
+
+### On-Device Voice Search
+1. Click the **microphone** icon in the search bar or press **`Ctrl+Shift+S`**.
+2. On first use, TinyTube downloads the local speech model (~35 MB) and `tinylid` language detector (~4.4 MB).
+3. Speak naturally in Vietnamese, English, or mixed bilingual phrases; active playback mutes automatically while listening.
+4. Click live **YouTube Suggest** chips directly as they appear, or toggle the language pill (`VI` / `EN`) with one click.
+
+### Offline Viewing & Downloads
+- **Download tools**: For downloads above 360p (multi-track audio & subtitles), open **Settings → Downloads** to let TinyTube fetch `yt-dlp` and `FFmpeg` automatically (or use system-installed versions).
+- **Offline videos**: Save videos to your **Offline videos** library (720p default). When your connection drops, TinyTube seamlessly enters offline mode.
+- **Disk quota dashboard**: Monitor usage (GB/% & Bar/Pie charts) and configure warning/lock thresholds in **Settings → Downloads**.
+
+### UI Customization & Themes
+- Open **Settings → Appearance** to:
+  - Switch between **5 UI styles** (`Obsidian`, `Cinema`, `Bento`, `Tiling`, `Editorial`).
+  - Build **Custom themes** across 14 color slots (live HSLA sliders, `#RRGGBB`/`#RRGGBBAA` hex input, JSON import/export).
+  - Fine-tune global **window background opacity** and independent **per-layer transparency**.
+  - Choose animation presets (**Standard**, **Fluid**, **Minimal**, **Off**) and switch among **16 languages**.
+
+### Data Locations & Backup
+
+| Mode / OS | Data Directory (`settings.json`, `tinytube.db`, `offline/`, etc.) |
+| :--- | :--- |
+| **Windows** | `%APPDATA%\TinyTube` |
+| **Linux** | `~/.local/share/TinyTube` *(or `$XDG_DATA_HOME/TinyTube`)* |
+| **Portable** | Executable directory (`config/`, `offline/`, `tinyasr/`, `yt-dlp/`, `ffmpeg/`) |
+| **Custom** | Set the `TINYTUBE_DATA_DIR` environment variable |
+
+---
+
+## Default Keyboard Shortcuts
+
+All shortcuts can be searched and customized in **Settings → Shortcuts** (`Ctrl+,`).
+
+<details>
+<summary><b>Playback</b></summary>
+
+| Shortcut | Action |
+| :--- | :--- |
+| `K` *(or `Space`)* | Play / pause |
+| `←` / `→` | Seek backward / forward (short) |
+| `J` / `L` | Seek backward / forward 10s |
+| `↑` / `↓` | Volume up / down |
+| `M` | Mute / Unmute |
+| `C` | Toggle Subtitles/CC |
+| `Shift+C` | Toggle real-time subtitle translation |
+| `<` / `>` | Decrease / Increase playback speed |
+| `Backspace` | Reset playback speed to 1x |
+| `Ctrl+Shift+↑` / `↓` | Raise / Lower video quality |
+| `Shift+L` | Toggle loop |
+| `Shift+S` | Capture video screenshot |
+| `Shift+E` | Jump to live edge |
+| `,` / `.` | Previous / Next frame (while paused) |
+| `Ctrl+←` / `Ctrl+→` | Previous / Next chapter |
+| `Shift+P` / `Shift+N` | Previous / Next video |
+| `A` | Toggle Audio-only mode |
+| `Shift+A` / `Shift+B` / `Shift+X` | A-B repeat: mark A / mark B / clear |
+
+</details>
+
+<details>
+<summary><b>Player View</b></summary>
+
+| Shortcut | Action |
+| :--- | :--- |
+| `F` | Full screen |
+| `T` | Theater mode |
+| `'` | Fill window |
+| `I` | Miniplayer |
+| `Z` | Cycle aspect ratio |
+| `R` | Rotate video |
+| `Shift+I` | Stats for nerds |
+
+</details>
+
+<details>
+<summary><b>Navigation & App</b></summary>
+
+| Shortcut | Action |
+| :--- | :--- |
+| `/` | Focus search |
+| `Ctrl+Shift+S` | Voice search |
+| `Ctrl+B` | Toggle sidebar |
+| `Ctrl+R` | Refresh |
+| `Alt+←` / `Alt+→` | Back / Forward |
+| `Ctrl+T` | New tab |
+| `Ctrl+Shift+N` | New incognito tab |
+| `Ctrl+W` | Close tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / Previous tab |
+| `Ctrl+N` | New window |
+| `Ctrl+O` | Open YouTube link |
+| `Ctrl+,` | Open settings |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / Zoom out / Reset zoom |
+
+</details>
+
+---
+
+## Build from Source
+
+Requires **Rust 1.92+**.
+
+### Windows
+`build.rs` automatically locates or downloads `libmpv-2.dll` (see `assets/licenses/` and `tools/mpv-minimal/build-libmpv-windows.sh` for building the minimal standalone DLL under 10 MB):
+
+```powershell
+git clone https://github.com/HuynhBio/TinyTube.git
+cd TinyTube
+cargo build --release
+```
+
+### Linux (Ubuntu / Debian)
+Install the build dependencies first (full list in [`.github/workflows/linux.yml`](.github/workflows/linux.yml)):
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config cmake clang \
+  libfontconfig1-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libvulkan-dev libssl-dev libzstd-dev
+
+git clone https://github.com/HuynhBio/TinyTube.git
+cd TinyTube
+cargo build --release
+```
+
+### Build without On-Device Voice Search
+To omit `tinyasr` / `cpal` (smaller binary and no GPL dependency from `tinyasr`), pass `--no-default-features`:
+
+```powershell
+cargo build --release --no-default-features
+```
+
+---
+
+## License & Contributing
+
+- **Source code**: [MIT](LICENSE)
+- **Default prebuilt binaries**: Subject to **GNU GPL v3.0 or later** due to statically linked [tinyasr](assets/licenses/tinyasr-LICENSE.txt) (`GPL-3.0-or-later`, omit with `--no-default-features`) and bundled [libmpv](assets/licenses/libmpv-LICENSE.txt) (`GPLv3` on Windows).
+- **Third-party notices**: See [assets/licenses/THIRD_PARTY_LICENSES.md](assets/licenses/THIRD_PARTY_LICENSES.md).
+- **Contributing**: Bug reports, feature requests, and Pull Requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+*Independent project, not affiliated with YouTube or Google.*
