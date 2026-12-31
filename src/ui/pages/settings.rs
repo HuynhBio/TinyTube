@@ -88,7 +88,7 @@ impl SettingsPage {
         let s = store::settings_snapshot();
         let fields: Vec<(&'static str, String, &'static str, Setter)> = vec![
             ("region", s.region.clone(), "US", |s, v| s.region = v.to_uppercase()),
-            ("language", s.language.clone(), "en", |s, v| s.language = v),
+            ("language", s.language.clone(), "vi", |s, v| s.language = v),
             ("sb_server", s.sponsorblock_server.clone(), "https://sponsor.ajay.app", |s, v| s.sponsorblock_server = v),
             ("ytdlp", s.ytdlp_path.clone(), "yt-dlp (from PATH)", |s, v| s.ytdlp_path = v),
             ("ffmpeg", s.ffmpeg_path.clone(), "ffmpeg (from PATH)", |s, v| s.ffmpeg_path = v),
@@ -101,7 +101,7 @@ impl SettingsPage {
                 }
             }),
             ("download_name", s.download_name.clone(), "{title} [{id}]", |s, v| s.download_name = v),
-            ("captions_lang", s.captions_lang.clone(), "en", |s, v| s.captions_lang = v),
+            ("captions_lang", s.captions_lang.clone(), "vi", |s, v| s.captions_lang = v),
             ("sb_min", format!("{}", s.sb_min_duration), "0", |s, v| s.sb_min_duration = v.parse().unwrap_or(0.0)),
             ("sb_user_id", s.sb_user_id.clone(), "Paste your private user ID", |s, v| s.sb_user_id = v),
             ("offline_warn_percent", s.offline_warn_percent.to_string(), "0 - 99", |s, v| {

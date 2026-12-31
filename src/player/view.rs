@@ -87,15 +87,20 @@ mod playback_error_tests {
     #[::core::prelude::v1::test]
     fn explains_youtube_bot_check_errors() {
         let message = playback_error_message("visionOS: Sign in to confirm you’re not a bot");
-        assert!(message.contains("anonymous playback"));
-        assert!(message.contains("try another network."));
+        let expected = crate::i18n::t(
+            "YouTube blocked anonymous playback for this video. Connect “YouTube watch history” in Settings to play it with your account, or try another network.",
+        );
+        assert_eq!(message, expected);
     }
 
     #[::core::prelude::v1::test]
     fn explains_incognito_anonymous_playback_errors() {
         let _guard = crate::incognito::TestGuard::enable();
         let message = playback_error_message("visionOS: Sign in to confirm you’re not a bot");
-        assert!(message.contains("Turn off Incognito"));
+        let expected = crate::i18n::t(
+            "YouTube blocked anonymous playback for this video. Turn off Incognito to play it with your account.",
+        );
+        assert_eq!(message, expected);
     }
 
     #[::core::prelude::v1::test]
@@ -107,7 +112,7 @@ mod playback_error_tests {
     #[::core::prelude::v1::test]
     fn keeps_the_premature_end_notice() {
         let error = "Playback stopped before the end of the video.";
-        assert_eq!(playback_error_message(error), error);
+        assert_eq!(playback_error_message(error), crate::i18n::t(error));
     }
 }
 

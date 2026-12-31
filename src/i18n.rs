@@ -6,7 +6,6 @@ use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum AppLanguage {
-    #[default]
     #[serde(rename = "en")]
     English,
     #[serde(rename = "es-419")]
@@ -25,6 +24,7 @@ pub enum AppLanguage {
     German,
     #[serde(rename = "tr")]
     Turkish,
+    #[default]
     #[serde(rename = "vi")]
     Vietnamese,
     #[serde(rename = "ja")]
@@ -209,9 +209,9 @@ mod tests {
     use crate::store::Settings;
 
     #[test]
-    fn old_settings_keep_the_interface_in_english() {
+    fn missing_app_language_defaults_to_vietnamese() {
         let settings: Settings = serde_json::from_str(r#"{"language":"ru"}"#).unwrap();
-        assert_eq!(settings.app_language, AppLanguage::English);
+        assert_eq!(settings.app_language, AppLanguage::Vietnamese);
         assert_eq!(settings.language, "ru");
     }
 
