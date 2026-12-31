@@ -33,6 +33,10 @@ struct IdleState {
     guard: Option<InhibitorGuard>,
     #[cfg(target_os = "linux")]
     x11_guard: Option<x11rb::rust_connection::RustConnection>,
+    #[cfg(target_os = "linux")]
+    x11_unsupported: bool,
+    #[cfg(target_os = "linux")]
+    dbus: Option<DbusInhibitor>,
     #[cfg(windows)]
     guard: Option<display::AssertionGuard>,
     #[cfg(target_os = "linux")]
@@ -127,6 +131,7 @@ pub fn release(cx: &mut App) {
     #[cfg(target_os = "linux")]
     {
         s.wayland = None;
+        s.dbus = None;
     }
 }
 
@@ -210,6 +215,16 @@ fn apply(s: &mut IdleState) {
 }
 
 #[cfg(target_os = "linux")]
+fn set_dbus_inhibit(s: &mut IdleState, active: bool) {
+    if active {
+        let dbus = s.dbus.get_or_insert_with(DbusInhibitor::spawn);
+        dbus.set(true);
+    } else if let Some(dbus) = s.dbus.as_mut() {
+        dbus.set(false);
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn apply(s: &mut IdleState) {
     let pip = if s.pip_playing { s.pip } else { None };
     let main = if s.visible_main_playing() { s.main } else { None };
@@ -218,29 +233,40 @@ fn apply(s: &mut IdleState) {
         Some(WindowTarget::Wayland(surface)) => surface,
         Some(WindowTarget::X11) => {
             s.guard = None;
-            if s.x11_guard.is_none() && !s.failed {
+            if s.x11_guard.is_none() && !s.x11_unsupported {
                 match inhibit_x11() {
-                    Ok(connection) => s.x11_guard = Some(connection),
-                    Err(e) => {
-                        s.failed = true;
-                        eprintln!("tinytube: X11 idle inhibit unavailable: {e}");
+                    Ok(connection) => {
+                        set_dbus_inhibit(s, false);
+                        s.x11_guard = Some(connection);
+                        return;
+                    }
+                    Err(_) => {
+                        // XWayland and minimal X servers do not expose MIT-SCREEN-SAVER;
+                        // fall back to D-Bus (org.freedesktop.ScreenSaver / portal.Inhibit).
+                        s.x11_unsupported = true;
                     }
                 }
+            }
+            if s.x11_unsupported {
+                set_dbus_inhibit(s, true);
             }
             return;
         }
         None => {
             s.guard = None;
             s.x11_guard = None;
+            set_dbus_inhibit(s, false);
             s.failed = false;
             return;
         }
     };
     s.x11_guard = None;
     if s.failed {
+        set_dbus_inhibit(s, true);
         return;
     }
     if s.guard.as_ref().is_some_and(|g| g.surface == active) {
+        set_dbus_inhibit(s, false);
         return;
     }
     if s.wayland
@@ -251,20 +277,23 @@ fn apply(s: &mut IdleState) {
         s.wayland = None;
         match Wayland::new(active) {
             Ok(w) => s.wayland = Some(w),
-            Err(e) => {
+            Err(_) => {
                 s.failed = true;
-                eprintln!("tinytube: idle inhibit unavailable: {e}");
+                set_dbus_inhibit(s, true);
                 return;
             }
         }
     }
     let Some(w) = s.wayland.as_ref() else { return };
     match w.inhibit(active) {
-        Ok(g) => s.guard = Some(g),
-        Err(e) => {
+        Ok(g) => {
+            set_dbus_inhibit(s, false);
+            s.guard = Some(g);
+        }
+        Err(_) => {
             s.guard = None;
             s.failed = true;
-            eprintln!("tinytube: idle inhibit unavailable: {e}");
+            set_dbus_inhibit(s, true);
         }
     }
 }
@@ -400,3 +429,248 @@ mod linux {
 
 #[cfg(target_os = "linux")]
 use linux::{InhibitorGuard, Wayland};
+
+#[cfg(target_os = "linux")]
+mod dbus_inhibit {
+    use anyhow::{Context, Result};
+    use futures::{StreamExt, channel::mpsc};
+    use std::collections::HashMap;
+    use std::time::Duration;
+    use zbus::Connection;
+    use zbus::zvariant::{OwnedObjectPath, Value};
+
+    const APP_NAME: &str = "TinyTube";
+    const REASON: &str = "TinyTube video playback";
+    const SCREENSAVER_DEST: &str = "org.freedesktop.ScreenSaver";
+    const SCREENSAVER_PATHS: [&str; 2] = ["/org/freedesktop/ScreenSaver", "/ScreenSaver"];
+    const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
+    const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+    const PORTAL_IFACE: &str = "org.freedesktop.portal.Inhibit";
+    const PORTAL_REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
+    /// XDG Desktop Portal `Inhibit` flag: `8` = inhibit idle (screen blanking / lock).
+    const PORTAL_FLAG_IDLE: u32 = 8;
+    const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// Background D-Bus idle-inhibit worker so D-Bus IPC never blocks the UI thread.
+    pub(super) struct DbusInhibitor {
+        tx: mpsc::UnboundedSender<bool>,
+        desired: bool,
+    }
+
+    impl DbusInhibitor {
+        pub(super) fn spawn() -> Self {
+            let (tx, rx) = mpsc::unbounded();
+            let builder = std::thread::Builder::new().name("idle-inhibit".into());
+            if let Err(e) = builder.spawn(move || futures::executor::block_on(run_worker(rx))) {
+                eprintln!("tinytube: D-Bus idle inhibit thread failed: {e}");
+            }
+            Self { tx, desired: false }
+        }
+
+        pub(super) fn set(&mut self, active: bool) {
+            if self.desired == active {
+                return;
+            }
+            self.desired = active;
+            let _ = self.tx.unbounded_send(active);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Backend {
+        Auto,
+        ScreenSaver(&'static str),
+        Portal,
+        Unavailable,
+    }
+
+    enum Guard {
+        ScreenSaver { path: &'static str, cookie: u32 },
+        Portal { handle: OwnedObjectPath },
+    }
+
+    struct Worker {
+        conn: Option<Connection>,
+        backend: Backend,
+    }
+
+    impl Worker {
+        fn new() -> Self {
+            Self {
+                conn: None,
+                backend: Backend::Auto,
+            }
+        }
+
+        async fn connection(&mut self) -> Result<&Connection> {
+            if self.conn.is_none() {
+                let conn = zbus::connection::Builder::session()
+                    .context("open D-Bus session builder")?
+                    .method_timeout(METHOD_TIMEOUT)
+                    .build()
+                    .await
+                    .context("connect to D-Bus session bus")?;
+                self.conn = Some(conn);
+            }
+            self.conn
+                .as_ref()
+                .context("D-Bus session connection unavailable")
+        }
+
+        async fn acquire(&mut self) -> Option<Guard> {
+            if matches!(self.backend, Backend::Unavailable) {
+                return None;
+            }
+            let conn = match self.connection().await {
+                Ok(c) => c.clone(),
+                Err(e) => {
+                    self.backend = Backend::Unavailable;
+                    eprintln!("tinytube: D-Bus idle inhibit unavailable: {e}");
+                    return None;
+                }
+            };
+
+            match self.backend {
+                Backend::ScreenSaver(path) => {
+                    if let Ok(cookie) = inhibit_screensaver(&conn, path).await {
+                        return Some(Guard::ScreenSaver { path, cookie });
+                    }
+                    self.backend = Backend::Auto;
+                }
+                Backend::Portal => {
+                    if let Ok(handle) = inhibit_portal(&conn).await {
+                        return Some(Guard::Portal { handle });
+                    }
+                    self.backend = Backend::Auto;
+                }
+                Backend::Auto => {}
+                Backend::Unavailable => return None,
+            }
+
+            let mut ss_err = None;
+            for path in SCREENSAVER_PATHS {
+                match inhibit_screensaver(&conn, path).await {
+                    Ok(cookie) => {
+                        self.backend = Backend::ScreenSaver(path);
+                        return Some(Guard::ScreenSaver { path, cookie });
+                    }
+                    Err(e) => ss_err = Some(e),
+                }
+            }
+
+            match inhibit_portal(&conn).await {
+                Ok(handle) => {
+                    self.backend = Backend::Portal;
+                    Some(Guard::Portal { handle })
+                }
+                Err(portal_err) => {
+                    self.backend = Backend::Unavailable;
+                    if let Some(ss_err) = ss_err {
+                        eprintln!(
+                            "tinytube: D-Bus idle inhibit unavailable (ScreenSaver: {ss_err}; Portal: {portal_err})"
+                        );
+                    } else {
+                        eprintln!(
+                            "tinytube: D-Bus idle inhibit unavailable (Portal: {portal_err})"
+                        );
+                    }
+                    None
+                }
+            }
+        }
+
+        async fn release(&self, guard: Guard) {
+            let Some(conn) = self.conn.as_ref() else {
+                return;
+            };
+            match guard {
+                Guard::ScreenSaver { path, cookie } => {
+                    let _ = uninhibit_screensaver(conn, path, cookie).await;
+                }
+                Guard::Portal { handle } => {
+                    let _ = close_portal_request(conn, &handle).await;
+                }
+            }
+        }
+    }
+
+    async fn inhibit_screensaver(conn: &Connection, path: &str) -> Result<u32> {
+        let reply = conn
+            .call_method(
+                Some(SCREENSAVER_DEST),
+                path,
+                Some(SCREENSAVER_DEST),
+                "Inhibit",
+                &(APP_NAME, REASON),
+            )
+            .await?;
+        let cookie: u32 = reply.body().deserialize()?;
+        Ok(cookie)
+    }
+
+    async fn uninhibit_screensaver(conn: &Connection, path: &str, cookie: u32) -> Result<()> {
+        conn.call_method(
+            Some(SCREENSAVER_DEST),
+            path,
+            Some(SCREENSAVER_DEST),
+            "UnInhibit",
+            &cookie,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn inhibit_portal(conn: &Connection) -> Result<OwnedObjectPath> {
+        let mut options: HashMap<&str, Value<'_>> = HashMap::with_capacity(1);
+        options.insert("reason", Value::from(REASON));
+        let reply = conn
+            .call_method(
+                Some(PORTAL_DEST),
+                PORTAL_PATH,
+                Some(PORTAL_IFACE),
+                "Inhibit",
+                &("", PORTAL_FLAG_IDLE, options),
+            )
+            .await?;
+        let handle: OwnedObjectPath = reply.body().deserialize()?;
+        Ok(handle)
+    }
+
+    async fn close_portal_request(conn: &Connection, handle: &OwnedObjectPath) -> Result<()> {
+        conn.call_method(
+            Some(PORTAL_DEST),
+            handle.as_str(),
+            Some(PORTAL_REQUEST_IFACE),
+            "Close",
+            &(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn run_worker(mut rx: mpsc::UnboundedReceiver<bool>) {
+        let mut worker = Worker::new();
+        let mut active: Option<Guard> = None;
+
+        while let Some(mut want) = rx.next().await {
+            // Coalesce rapid play/pause toggles queued while a D-Bus call was in flight.
+            while let Ok(next) = rx.try_recv() {
+                want = next;
+            }
+            if want {
+                if active.is_none() {
+                    active = worker.acquire().await;
+                }
+            } else if let Some(guard) = active.take() {
+                worker.release(guard).await;
+            }
+        }
+
+        if let Some(guard) = active.take() {
+            worker.release(guard).await;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+use dbus_inhibit::DbusInhibitor;
